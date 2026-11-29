@@ -7,7 +7,13 @@ import type {SupportCommands} from '../../../../packages/application/src/support
 import {DomainError,found} from '../../../../packages/domain/src/join.js';
 import type {ScopedOwnerCandidates,ScopedPendingReceiptPage,ScopedIntakeReceipt,ScopedIntakeOrganizationCursor,ScopedIntakeOrganizationPage,ScopedIntakeServiceCursor,ScopedIntakeServicePage,ScopedSupportServiceContextPage,ScopedSupportHistoryCursor,ScopedSupportWorkHistory,ScopedSupportWorkCursor,ScopedSupportWorkPage,ScopedSupportWorkSummary} from './persistence/scoped-access-reader.js';
 
+import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSession} from '../../../../packages/application/src/initial-import-contract.js';
+import {normalizeCompany,normalizePhone} from '../../../../packages/domain/src/contact-match.js';
+
 export interface ScopedSupportReader {
+ initialImportPropose?(principal:InitialImportSession,serviceId:string,sourceLabel:string,rows:InitialImportProposalRow[]):Promise<{row:number;changeId:string}[]>;
+ initialImportQueue?(principal:InitialImportSession,serviceId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<InitialImportQueuePage>;
+ initialImportConfirm?(principal:InitialImportSession,changeId:string,summary:string):Promise<string>;
  workPublicReceipts?(tenantId:string,actorId:string,workId:string,cursor:string|null):Promise<{items:(PublicReceiptView&{revision:number})[];nextCursor:string|null;canCorrect:boolean}|null>;
  correctPublicReceipt?(tenantId:string,actorId:string,workId:string,receiptId:string,targetEventId:string,commandId:string,expectedRevision:number,reason:string):Promise<{revision:number}>;
  linkPublicReceipt?(tenantId:string,actorId:string,serviceId:string,receiptId:string,workId:string):Promise<{linked:true}>;
@@ -136,6 +142,53 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
    const serviceId=z.uuid().parse(req.params.serviceId),input=schema.parse(req.body);
    const actor=(res.locals.session as {operator:Operator}).operator;
    res.json({ok:true,data:found(await reader.initialImportOrganizationCandidates!(actor.tenantId,actor.id,serviceId,input.rows))});
+  });
+ }
+ if(reader.initialImportQueue&&reader.initialImportPropose&&reader.initialImportConfirm){
+  const principal=(locals:Record<string,unknown>):InitialImportSession=>({
+   tenantId:(locals.session as {operator:Operator}).operator.tenantId,
+   sessionHash:locals.sessionTokenHash as string,
+  });
+  const dbGate=async<T,>(work:()=>Promise<T>):Promise<T>=>{
+   try{return await work();}catch(error){
+    const code=error&&typeof error==='object'&&'code' in error?error.code:undefined;
+    if(code==='42501')throw new DomainError('NOT_FOUND','対象を取得できませんでした。',404);
+    if(code==='40001'||code==='23505')throw new DomainError('INITIAL_IMPORT_CONFLICT','登録内容が競合しました。確認してください。',409);
+    if(code==='22023'||code==='22P02')throw new DomainError('INVALID_INPUT','入力内容を確認してください。',400);
+    throw error;
+   }
+  };
+  const clean=(s:string)=>!/[\u0000-\u001f\u007f-\u009f]/u.test(s);
+  const rowSchema=z.strictObject({
+   requestId:z.uuid(),row:z.number().int().min(2).max(5001),
+   name:z.string().trim().min(1).max(200).refine(s=>clean(s)&&!!normalizeCompany(s)),
+   phone:z.string().trim().min(1).max(80).refine(s=>clean(s)&&!!normalizePhone(s)).nullable(),
+   existingId:z.uuid().nullable(),addPhone:z.boolean(),enrollNew:z.boolean(),
+   reason:z.string().trim().min(1).max(1000).refine(clean),
+  }).refine(r=>r.enrollNew===(r.existingId===null)&&(!r.addPhone||r.phone!==null));
+  const schema=z.strictObject({sourceLabel:z.string().trim().min(1).max(200).refine(clean),
+   rows:z.array(rowSchema).min(1).max(10)}).refine(x=>
+    new Set(x.rows.map(r=>r.row)).size===x.rows.length&&
+    new Set(x.rows.map(r=>r.requestId)).size===x.rows.length&&
+    new Set(x.rows.map(r=>r.existingId?'existing:'+r.existingId:'new:'+normalizeCompany(r.name))).size===x.rows.length);
+  router.get('/scoped/initial-import/services/:serviceId/queue',async(req,res)=>{
+   const serviceId=z.uuid().parse(req.params.serviceId),q=z.strictObject({
+    mode:z.enum(['OWN','REVIEW']).default('OWN'),limit:z.coerce.number().int().min(1).max(20).default(20),cursor:z.uuid().optional(),
+   }).parse(req.query);
+   res.json({ok:true,data:await dbGate(()=>reader.initialImportQueue!(principal(res.locals),serviceId,q.mode,q.limit,q.cursor??null))});
+  });
+  router.post('/scoped/initial-import/services/:serviceId/proposals',async(req,res)=>{
+   const serviceId=z.uuid().parse(req.params.serviceId),input=schema.parse(req.body);
+   const rows=await dbGate(()=>reader.initialImportPropose!(principal(res.locals),serviceId,input.sourceLabel,input.rows));
+   res.status(202).json({ok:true,data:{rows}});
+  });
+  router.post('/scoped/initial-import/changes/:changeId/confirm',async(req,res)=>{
+   const changeId=z.uuid().parse(req.params.changeId),input=z.strictObject({
+    attestation:z.literal('REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1'),
+    summary:z.string().trim().min(1).max(1000).refine(clean),
+   }).parse(req.body);
+   const id=await dbGate(()=>reader.initialImportConfirm!(principal(res.locals),changeId,input.summary));
+   res.json({ok:true,data:{changeId:id,status:'COMMITTED'}});
   });
  }
  // POST keeps customer search terms out of URL/access logs; read-only operation.

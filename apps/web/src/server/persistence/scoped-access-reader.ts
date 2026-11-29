@@ -1,4 +1,5 @@
 import {normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
+import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSession} from '../../../../../packages/application/src/initial-import-contract.js';
 import type {Pool,PoolClient} from 'pg';
 import {z} from 'zod';
 import {DomainError} from '../../../../../packages/domain/src/join.js';
@@ -1187,6 +1188,34 @@ export class PgScopedAccessReader {
  /** Read-only initial import lookup. No fallback to internal reads, no implicit
   * enrollment or grant. CREATE is a conservative preview eligibility gate,
   * not an approval to execute a registry write. */
+ async initialImportPropose(principal:InitialImportSession,serviceId:string,sourceLabel:string,rows:InitialImportProposalRow[]):Promise<{row:number;changeId:string}[]>{
+  // Bounded page is atomic, including any replay. No partial success on a rejected row.
+  if(rows.length<1||rows.length>10)throw new DomainError('INVALID_INPUT','申請件数を確認してください。',400);
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const results:{row:number;changeId:string}[]=[];
+   for(const row of rows){
+    const {rows:result}=await db.query<{id:string}>('select factact.initial_org_import_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) id',
+     [principal.sessionHash,row.requestId,serviceId,row.existingId,sourceLabel,row.row,row.name,row.phone,row.addPhone,row.enrollNew,row.reason]);
+    results.push({row:row.row,changeId:result[0]!.id});
+   }
+   return results;
+  });
+ }
+ async initialImportQueue(principal:InitialImportSession,serviceId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<InitialImportQueuePage>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{data:InitialImportQueuePage}>('select factact.initial_org_import_queue_session($1,$2,$3,$4,$5) data',
+    [principal.sessionHash,serviceId,mode,limit,cursor]);
+   return rows[0]!.data;
+  },true);
+ }
+ async initialImportConfirm(principal:InitialImportSession,changeId:string,summary:string):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.initial_org_import_confirm_session($1,$2,$3) id',
+    [principal.sessionHash,changeId,summary]);
+   return rows[0]!.id;
+  });
+ }
+
  async initialImportOrganizationCandidates(tenantId:string,actorId:string,serviceId:string,inputs:readonly {row:number;company:string;phone:string}[]):Promise<{rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]}|null>{
   if(![tenantId,actorId,serviceId].every(id=>z.uuid().safeParse(id).success)||inputs.length>10)return null;
   const at=this.clock.now();
