@@ -32,7 +32,8 @@ returns uuid language sql volatile set search_path=pg_catalog as $$
   and (p_event is null or e.id=p_event)
   and e.caller_input_snapshot->>'kind'='NEW'
   and e.caller_input_snapshot->>'organizationId'=''
-  and factact_private.initial_import_name_key(e.caller_input_snapshot->>'organizationName')=factact_private.initial_import_name_key(o.name)
+  and e.caller_input_snapshot->>'organizationName'=o.name
+  and exists(select 1 from factact.contract_profiles c where c.tenant_id=p_tenant and c.service_id=p_service and c.id=p_contract and c.configuration_json->'support'->>'enabled'='true')
   and exists(select 1 from factact.scoped_actor_grants g where g.tenant_id=p_tenant and g.actor_operator_id=p_actor
    and g.service_id=p_service and g.contract_profile_id=p_contract and g.scope_kind='SERVICE' and g.object_kind='SUPPORT'
    and 'CREATE'=any(g.operations) and g.status='ACTIVE' and g.effective_from<=clock_timestamp()
@@ -68,11 +69,14 @@ begin
  if not factact_private.initial_import_authorized(t,a,p_service,c,array['READ','CREATE']) then raise exception 'initial import unavailable' using errcode='42501';end if;
  claim_hash:=encode(sha256(convert_to(jsonb_build_object('service',p_service,'existing',p_existing,'source',btrim(p_source_label),
   'row',p_row,'name',btrim(p_name),'phone',p_phone,'addPhone',p_add_phone,'enrollNew',p_enroll_new,'reason',btrim(p_reason))::text,'UTF8')),'hex');
- select r.actor_operator_id,r.contract_profile_id,r.source_claim_sha256,ch.id into existing
+ select r.actor_operator_id,r.contract_profile_id,r.source_claim_sha256,r.source_support_event_id,ch.id into existing
   from factact.initial_organization_import_requests r join factact.changes ch
    on ch.tenant_id=r.tenant_id and ch.initial_organization_import_request_id=r.id where r.tenant_id=t and r.id=p_request;
  if found then
-  if existing.actor_operator_id=a and existing.contract_profile_id=c and existing.source_claim_sha256=claim_hash then return existing.id;end if;
+  if existing.actor_operator_id=a and existing.contract_profile_id=c and existing.source_claim_sha256=claim_hash then
+   if existing.source_support_event_id is not null and factact_private.initial_import_own_affiliation(t,a,p_service,c,p_existing,existing.source_support_event_id) is null then raise exception 'initial import target unavailable' using errcode='42501';end if;
+   return existing.id;
+  end if;
   raise exception 'initial import retry conflict' using errcode='23505';
  end if;
  if p_existing is not null then
@@ -130,6 +134,7 @@ begin
  if not factact_private.initial_import_authorized(t,a,src.service_id,src.contract_profile_id,array['READ','REVIEW','APPROVE'])
   or not factact_private.initial_import_authorized(t,src.actor_operator_id,src.service_id,src.contract_profile_id,array['READ','CREATE'])
  then raise exception 'initial import unavailable' using errcode='42501';end if;
+ if src.source_support_event_id is not null and factact_private.initial_import_own_affiliation(t,src.actor_operator_id,src.service_id,src.contract_profile_id,src.target_organization_id,src.source_support_event_id) is null then raise exception 'initial import target unavailable' using errcode='42501';end if;
  select status,committed_by_operator_id into st,reviewer from factact.changes
   where tenant_id=t and id=p_change for update;
  if st='COMMITTED' and reviewer=a then
@@ -215,7 +220,7 @@ begin
  select jsonb_build_object('canPropose',can_propose,'canReview',can_review,
    'items',coalesce((select jsonb_agg(jsonb_build_object('changeId',change_id,'status',status,
     'sourceLabel',source_label,'row',source_row,'name',source_name,'phone',source_phone,'decision',decision,
-    'existingName',expected_existing_name,'rejectionReason',rejection_reason,'sourceSupportEventId',source_support_event_id,'addPhone',add_phone,'enrollNew',enroll_new,'reason',reason,
+    'existingName',expected_existing_name,'rejectionReason',rejection_reason,'addPhone',add_phone,'enrollNew',enroll_new,'reason',reason,
     'createdAt',created_at,'organizationId',case when status='COMMITTED' then target_organization_id end)
     order by change_id) from page),'[]'::jsonb),
    'nextCursor',case when (select count(*) from eligible)>p_limit then (select change_id from page order by change_id desc limit 1) end)

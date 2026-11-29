@@ -7,6 +7,9 @@ import {ids,testDatabase} from '../fixtures/database.js';
 import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
 import {PgIdentityStore} from '../../apps/web/src/server/persistence/identity-store.js';
 import {PgScopedAccessReader} from '../../apps/web/src/server/persistence/scoped-access-reader.js';
+import {PgSupportUnitOfWork} from '../../apps/web/src/server/persistence/support-repository.js';
+import {SupportCommands} from '../../packages/application/src/support-commands.js';
+import type {Operator} from '../../packages/domain/src/operator.js';
 import {createApp} from '../../apps/web/src/server/app.js';
 import {previewCustomerImport} from '../../packages/application/src/customer-import-preview.js';
 
@@ -163,5 +166,65 @@ describe('A3c bounded batch confirmation and return',()=>{
   const [change]=await proposeNames('株式会社ダミー確定済');
   await confirm(change!).expect(200);
   await returnChange(change!).expect(409);
+ });
+});
+
+async function supportCreate(actorId:string){
+ const id=randomUUID();
+ await db.admin.query(`insert into factact.scoped_actor_grants
+  (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+  values($1,$2,$3,$4,$5,'SERVICE','SUPPORT',array['CREATE'],now()-interval '1 day',$6)`,[id,ids.tenant,actorId,ids.service,ids.contract,ids.operator]);
+ return id;
+}
+async function receiveAffiliation(actorId:string,name:string){
+ const clock={now:()=>new Date().toISOString(),id:randomUUID};
+ const reader=new PgScopedAccessReader(db.runtime,clock);
+ const commands=new SupportCommands(new PgSupportUnitOfWork(db.runtime),clock,reader);
+ const actor:Operator={id:actorId,tenantId:ids.tenant,tenantName:'Synthetic',displayName:'合成担当者',roles:[],readAuthorityMode:'SCOPED'};
+ const receipt=await commands.recordScopedNewCallerIntake(actor,{requestId:randomUUID(),serviceId:ids.service,
+  symptom:'合成問い合わせ',caller:{kind:'NEW',organizationName:name,displayName:'合成受付者',distinctPersonConfirmed:false},
+  decision:'DEFERRED',reason:''});
+ const {rows}=await db.admin.query<{organization_id:string}>(`
+  select p.organization_id from factact.support_events e join factact.service_recipients r on r.tenant_id=e.tenant_id and r.id=e.service_recipient_id
+  join factact.people p on p.tenant_id=r.tenant_id and p.id=r.recipient_id where e.id=$1`,[receipt.eventId]);
+ return {eventId:receipt.eventId,orgId:rows[0]!.organization_id};
+}
+describe('A3d-2 own affiliation adoption',()=>{
+ it('reuses the existing Organization only after independent enrollment confirmation, with no receipt mutation',async()=>{
+  await supportCreate(proposer);
+  const name='株式会社ダミー受付再利用';
+  const received=await receiveAffiliation(proposer,name);
+  const lookup=await post(base+'/organization-candidates',pToken,{rows:[{row:2,company:'ダミー受付再利用株式会社',phone:''}]}).expect(200);
+  expect(lookup.body.data.rows[0].items).toEqual([{organizationId:received.orgId,name,nameEvidence:'EXACT',phoneMatch:false,enrollRequired:true}]);
+  const item={...row(2,name,'03-0000-0000'),existingId:received.orgId,enrollNew:true};
+  const result=await post(base+'/proposals',pToken,{sourceLabel:'synthetic.csv',rows:[item]}).expect(202);
+  const change=result.body.data.rows[0].changeId;
+  expect((await db.admin.query('select source_support_event_id from factact.initial_organization_import_requests where id=$1',[item.requestId])).rows).toEqual([{source_support_event_id:received.eventId}]);
+  expect((await db.admin.query("select id from factact.service_recipients where recipient_organization_id=$1",[received.orgId])).rowCount).toBe(0);
+  await confirm(change,pToken).expect(404);
+  await confirm(change).expect(200);
+  await confirm(change).expect(200);
+  expect((await db.admin.query("select count(*)::int n from factact.organizations where name=$1",[name])).rows[0].n).toBe(1);
+  expect((await db.admin.query("select service_id,status from factact.service_recipients where recipient_organization_id=$1",[received.orgId])).rows).toEqual([{service_id:ids.service,status:'ACTIVE'}]);
+  expect((await db.admin.query("select count(*)::int n from factact.support_events where id=$1",[received.eventId])).rows[0].n).toBe(1);
+  expect((await db.admin.query("select count(*)::int n from factact.support_event_beneficiary_decisions")).rows[0].n).toBe(0);
+  expect((await db.admin.query("select verification_state from factact.contact_points where organization_id=$1",[received.orgId])).rows).toEqual([{verification_state:'UNVERIFIED'}]);
+ });
+ it('never reveals or enrolls another actor’s non-recipient affiliation, and denies revoked source authority',async()=>{
+  await supportCreate(proposer);await supportCreate(other);
+  const hidden=await receiveAffiliation(other,'株式会社ダミー非公開');
+  const result=await post(base+'/organization-candidates',pToken,{rows:[{row:2,company:'株式会社ダミー非公開',phone:''}]}).expect(200);
+  expect(result.body.data.rows[0].items).toEqual([]);
+  await post(base+'/proposals',pToken,{sourceLabel:'synthetic.csv',rows:[{...row(2,'株式会社ダミー非公開'),existingId:hidden.orgId,enrollNew:true}]}).expect(404);
+  const own=await receiveAffiliation(proposer,'株式会社ダミー権限停止');
+  const item={...row(3,'株式会社ダミー権限停止'),existingId:own.orgId,enrollNew:true};
+  const proposed=await post(base+'/proposals',pToken,{sourceLabel:'synthetic.csv',rows:[item]}).expect(202);
+  const id=proposed.body.data.rows[0].changeId;
+  await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic'
+   where actor_operator_id=$1 and object_kind='SUPPORT'`,[proposer,ids.operator]);
+  await confirm(id).expect(404);
+  await post(base+'/proposals',pToken,{sourceLabel:'synthetic.csv',rows:[item]}).expect(404);
+  expect((await get(base+'/queue?mode=REVIEW',rToken).expect(200)).body.data.items).toEqual([]);
+  expect((await db.admin.query("select id from factact.service_recipients where recipient_organization_id=$1",[own.orgId])).rowCount).toBe(0);
  });
 });
