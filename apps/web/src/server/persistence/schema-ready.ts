@@ -45,6 +45,7 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.contact_add_queue_session(text,uuid,uuid,text,integer,uuid)',
     'factact.affiliated_person_propose_session(text,uuid,uuid,uuid,text,text,text,boolean,text,text)',
     'factact.affiliated_person_confirm_session(text,uuid,text)',
+    'factact.affiliated_person_queue_session(text,uuid,uuid,text,integer,uuid)',
   ];
   const gate=await pool.query(`
     select name from unnest($1::text[]) as name

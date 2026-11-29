@@ -1,3 +1,4 @@
+import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../packages/application/src/affiliated-person-contract.js';
 import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../packages/application/src/contact-point-add-contract.js';
 import {planContactPointAddition} from '../../../../packages/application/src/contact-point-add-plan.js';
 import {Router} from 'express';
@@ -8,6 +9,9 @@ import type {ScopedContactPointPage,ScopedRegistryDeviceCursor,ScopedRegistryDev
 import type {RegistryEditCommands} from '../../../../packages/application/src/registry-edit-commands.js';
 
 export interface ScopedRegistryReader {
+ affiliatedPersonQueue?(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<AffiliatedPersonQueuePage>;
+ affiliatedPersonPropose?(principal:ContactAddPrincipal,input:AffiliatedPersonInput):Promise<string>;
+ affiliatedPersonConfirm?(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>;
  contactAddDirectory?(principal:ContactAddPrincipal,q:string,limit:number,cursor:string|null):Promise<ContactManagementDirectory>;
  contactAddQueue?(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<ContactAddQueuePage>;
  contactAddPropose?(principal:ContactAddPrincipal,input:ContactAddInput):Promise<string>;
@@ -39,6 +43,26 @@ export function scopedRegistryRoutes(reader:ScopedRegistryReader,commands?:Regis
   };
   const clean=(s:string)=>!/[\u0000-\u001f\u007f-\u009f]/u.test(s);
   const reason=z.string().trim().min(1).max(1000).refine(clean);
+  if(reader.affiliatedPersonQueue&&reader.affiliatedPersonPropose&&reader.affiliatedPersonConfirm){
+   router.get('/scoped/registry/contact-management/people/queue',async(req,res)=>{
+    const input=z.strictObject({serviceId:z.uuid(),organizationId:z.uuid(),mode:z.enum(['OWN','REVIEW']),
+     limit:z.coerce.number().int().min(1).max(20).default(20),cursor:z.uuid().optional()}).parse(req.query);
+    res.json({ok:true,data:await gate(()=>reader.affiliatedPersonQueue!(principal(res.locals),input.serviceId,input.organizationId,input.mode,input.limit,input.cursor??null))});
+   });
+   router.post('/scoped/registry/contact-management/people/proposals',async(req,res)=>{
+    const input=z.strictObject({requestId:z.uuid(),serviceId:z.uuid(),organizationId:z.uuid(),
+     displayName:z.string().trim().min(1).max(200).refine(clean),email:z.string().trim().max(320).email().refine(clean).nullable(),
+     lifecycleStatus:z.enum(['JOINING','ACTIVE']),distinctPersonConfirmed:z.boolean(),
+     sourceLabel:z.string().trim().min(1).max(200).refine(clean),reason}).parse(req.body);
+    const changeId=await gate(()=>reader.affiliatedPersonPropose!(principal(res.locals),input));
+    res.status(202).json({ok:true,data:{changeId,status:'PROPOSED'}});
+   });
+   router.post('/scoped/registry/contact-management/people/changes/:changeId/confirm',async(req,res)=>{
+    const changeId=z.uuid().parse(req.params.changeId),input=z.strictObject({attestation:z.literal('REVIEWED_AFFILIATED_PERSON_SOURCE_V1'),summary:reason}).parse(req.body);
+    const id=await gate(()=>reader.affiliatedPersonConfirm!(principal(res.locals),changeId,input.summary));
+    res.json({ok:true,data:{changeId:id,status:'COMMITTED'}});
+   });
+  }
   const owner=z.discriminatedUnion('kind',[
    z.strictObject({kind:z.literal('ORGANIZATION'),organizationId:z.uuid()}),
    z.strictObject({kind:z.literal('PERSON'),organizationId:z.uuid(),personId:z.uuid()}),
