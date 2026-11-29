@@ -244,3 +244,101 @@ describe('B3b affiliated Person management HTTP boundary',()=>{
   expect((await db.admin.query('select count(*)::int n from factact.contact_points where person_id=$1',[personId])).rows[0].n).toBe(2);
  });
 });
+
+describe('B4a Contact Point lifecycle',()=>{
+ async function updateGrant(){
+  const id=randomUUID();
+  await db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,service_recipient_id,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE_RECIPIENT',$6,'REGISTRY',array['UPDATE'],now()-interval '1 day',$7)`,
+   [id,ids.tenant,proposer,ids.service,ids.contract,recipient,ids.operator]);
+  return id;
+ }
+ async function seedContact(owner:{org?:string;person?:string},number='0300000000'){
+  const id=randomUUID();
+  await db.admin.query(`insert into factact.contact_points(id,tenant_id,organization_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state)
+   values($1,$2,$3,$4,$5,$5,'synthetic original',now()-interval '1 day','UNVERIFIED')`,
+   [id,ids.tenant,owner.org??null,owner.person??null,number]);
+  return id;
+ }
+ async function lifecycle(contactId:string,operation:string,revision:number,options:{requestId?:string;org?:string;evidence?:string|null;replacement?:string|null;hash?:string;reason?:string}={}){
+  const {rows}=await withTenant(db.runtime,ids.tenant,c=>c.query<{id:string}>(
+   'select factact.contact_lifecycle_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) id',
+   [options.hash??pHash,options.requestId??randomUUID(),ids.service,options.org??ids.organization,contactId,operation,revision,options.evidence??null,options.replacement??null,'合成資料',options.reason??'連絡先の確認・訂正']));
+  return rows[0]!.id;
+ }
+ async function adopt(change:string,hash=rHash,summary='独立した資料確認'){
+  const {rows}=await withTenant(db.runtime,ids.tenant,c=>c.query<{id:string}>('select factact.contact_lifecycle_confirm_session($1,$2,$3) id',[hash,change,summary]));
+  return rows[0]!.id;
+ }
+ async function state(contactId:string){
+  return (await db.admin.query('select display_phone,normalized_phone,source,usage_state,contact_revision,verification_state,verified_at,usage_changed_at from factact.contact_points where id=$1',[contactId])).rows[0];
+ }
+ it('requires UPDATE, actual evidence and independent reviewer; retains old verified state on retirement, resets on reinstatement',async()=>{
+  const contact=await seedContact({org:ids.organization});
+  await expect(lifecycle(contact,'RETIRE',0)).rejects.toMatchObject({code:'42501'});
+  await updateGrant();
+  await expect(lifecycle(contact,'VERIFY',0)).rejects.toMatchObject({code:'22023'});
+  await expect(lifecycle(contact,'VERIFY',0,{evidence:'2000-01-01T00:00:00Z'})).rejects.toMatchObject({code:'22023'});
+  const evidence=new Date(Date.now()-1000).toISOString(),requestId=randomUUID();
+  const change=await lifecycle(contact,'VERIFY',0,{evidence,requestId});
+  expect(await lifecycle(contact,'VERIFY',0,{evidence,requestId})).toBe(change);
+  expect(await state(contact)).toMatchObject({usage_state:'ACTIVE',contact_revision:0,verification_state:'UNVERIFIED'});
+  await expect(adopt(change,pHash)).rejects.toMatchObject({code:'42501'});
+  await adopt(change);expect(await adopt(change)).toBe(change);
+  expect(await state(contact)).toMatchObject({usage_state:'ACTIVE',contact_revision:1,verification_state:'VERIFIED',verified_at:new Date(evidence)});
+  const retired=await lifecycle(contact,'RETIRE',1);await adopt(retired);
+  expect(await state(contact)).toMatchObject({usage_state:'RETIRED',contact_revision:2,verification_state:'VERIFIED',verified_at:new Date(evidence),source:'synthetic original'});
+  await expect(propose({phones:['03-0000-0000']})).rejects.toMatchObject({code:'40001'});
+  const reinstated=await lifecycle(contact,'REINSTATE',2);await adopt(reinstated);
+  expect(await state(contact)).toMatchObject({usage_state:'ACTIVE',contact_revision:3,verification_state:'UNVERIFIED',verified_at:null,source:'synthetic original'});
+  await expect(lifecycle(contact,'VERIFY',3,{evidence})).rejects.toMatchObject({code:'22023'});
+  const history=(await db.admin.query('select operation,expected_revision,previous_verification_state,previous_verified_at from factact.contact_point_lifecycle_requests where contact_id=$1 order by expected_revision',[contact])).rows;
+  expect(history).toEqual([
+   {operation:'VERIFY',expected_revision:0,previous_verification_state:'UNVERIFIED',previous_verified_at:null},
+   {operation:'RETIRE',expected_revision:1,previous_verification_state:'VERIFIED',previous_verified_at:new Date(evidence)},
+   {operation:'REINSTATE',expected_revision:2,previous_verification_state:'VERIFIED',previous_verified_at:new Date(evidence)},
+  ]);
+  expect((await db.admin.query("select count(*)::int n from factact.audit_events where event_type='CONTACT_LIFECYCLE_COMMITTED'")).rows[0].n).toBe(3);
+ });
+ it('atomically replaces an existing Person number, preserves the old row, excludes retired number from matching',async()=>{
+  await updateGrant();
+  const contact=await seedContact({person});
+  const replacement=await lifecycle(contact,'REPLACE',0,{replacement:'090-0000-0000'});
+  await adopt(replacement);
+  expect(await state(contact)).toMatchObject({usage_state:'RETIRED',contact_revision:1,normalized_phone:'0300000000'});
+  const points=(await db.admin.query('select normalized_phone,usage_state,verification_state from factact.contact_points where person_id=$1 order by normalized_phone',[person])).rows;
+  expect(points).toEqual([{normalized_phone:'0300000000',usage_state:'RETIRED',verification_state:'UNVERIFIED'},
+   {normalized_phone:'09000000000',usage_state:'ACTIVE',verification_state:'UNVERIFIED'}]);
+  for(const [object,ops] of [['SUPPORT',['CREATE']],['REGISTRY',['READ']]] as const){
+   await db.admin.query(`insert into factact.scoped_actor_grants
+    (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+    values($1,$2,$3,$4,$5,'SERVICE',$6,$7,now()-interval '1 day',$8)`,[randomUUID(),ids.tenant,proposer,ids.service,ids.contract,object,ops,ids.operator]);
+  }
+  const reader=new PgScopedAccessReader(db.runtime);
+  expect((await reader.scopedMemberCandidates(ids.tenant,proposer,ids.service,'','03-0000-0000')).items).toEqual([]);
+  expect((await reader.scopedMemberCandidates(ids.tenant,proposer,ids.service,'','090-0000-0000')).items.map(x=>x.organizationId)).toEqual([ids.organization]);
+  const directory=await reader.registryContactPoints(ids.tenant,proposer,ids.service,ids.organization,20,null);
+  expect(directory?.items).toEqual(expect.arrayContaining([expect.objectContaining({contactId:contact,usageState:'RETIRED',contactRevision:1})]));
+ });
+ it('rejects stale revision, foreign contact, revoked UPDATE; competing replacement rolls back retirement',async()=>{
+  const grantId=await updateGrant();
+  const contact=await seedContact({org:ids.organization});
+  const foreign=await seedContact({person:otherPerson});
+  await expect(lifecycle(foreign,'RETIRE',0)).rejects.toMatchObject({code:'42501'});
+  const first=await lifecycle(contact,'RETIRE',0),second=await lifecycle(contact,'RETIRE',0);
+  await adopt(first);await expect(adopt(second)).rejects.toMatchObject({code:'40001'});
+  await adopt(await lifecycle(contact,'REINSTATE',1));
+  const replace=await lifecycle(contact,'REPLACE',2,{replacement:'090-0000-0000'});
+  await seedContact({org:ids.organization},'09000000000');
+  await expect(adopt(replace)).rejects.toMatchObject({code:'23505'});
+  expect(await state(contact)).toMatchObject({usage_state:'ACTIVE',contact_revision:2});
+  expect((await db.admin.query('select status from factact.changes where id=$1',[replace])).rows).toEqual([{status:'PROPOSED'}]);
+  const retire=await lifecycle(contact,'RETIRE',2);
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic' where id=$1",[grantId,ids.operator]);
+  await expect(adopt(retire)).rejects.toMatchObject({code:'42501'});
+  await expect(db.runtime.query('select * from factact.contact_point_lifecycle_requests')).rejects.toMatchObject({code:'42501'});
+  await expect(db.runtime.query("update factact.contact_points set usage_state='RETIRED'")).rejects.toMatchObject({code:'42501'});
+  expect(await state(contact)).toMatchObject({usage_state:'ACTIVE',contact_revision:2});
+ });
+});
