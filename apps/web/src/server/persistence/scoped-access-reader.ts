@@ -1,3 +1,4 @@
+import type {ContactLifecycleInput,ContactLifecycleQueuePage} from '../../../../../packages/application/src/contact-point-lifecycle-contract.js';
 import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../../packages/application/src/affiliated-person-contract.js';
 import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../../packages/application/src/contact-point-add-contract.js';
 import {normalizeCompany,normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
@@ -129,6 +130,26 @@ export class PgScopedAccessReader {
   * global count, unverified observation or cross-customer query is projected. */
  /** Contact Points are search hints, never identity or Authority.
   * Resolve the exact active Organization Recipient before projecting numbers. */
+ async contactLifecycleQueue(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<ContactLifecycleQueuePage>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{data:ContactLifecycleQueuePage}>('select factact.contact_lifecycle_queue_session($1,$2,$3,$4,$5,$6) data',[principal.sessionHash,serviceId,organizationId,mode,limit,cursor]);
+   return rows[0]!.data;
+  },true);
+ }
+ async contactLifecyclePropose(principal:ContactAddPrincipal,input:ContactLifecycleInput):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.contact_lifecycle_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) id',
+    [principal.sessionHash,input.requestId,input.serviceId,input.organizationId,input.contactId,input.operation,input.expectedRevision,input.evidenceAt,input.replacementPhone,input.sourceLabel,input.reason]);
+   return rows[0]!.id;
+  });
+ }
+ async contactLifecycleConfirm(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.contact_lifecycle_confirm_session($1,$2,$3) id',[principal.sessionHash,changeId,summary]);
+   return rows[0]!.id;
+  });
+ }
+
  async affiliatedPersonQueue(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<AffiliatedPersonQueuePage>{
   return withTenant(this.pool,principal.tenantId,async db=>{
    const {rows}=await db.query<{data:AffiliatedPersonQueuePage}>('select factact.affiliated_person_queue_session($1,$2,$3,$4,$5,$6) data',[principal.sessionHash,serviceId,organizationId,mode,limit,cursor]);

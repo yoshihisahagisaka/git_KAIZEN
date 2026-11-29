@@ -4,7 +4,8 @@ import {planContactPointAddition,type ContactPointAddDraft,type ContactOwner} fr
 import type {ContactManagementDirectory,ContactManagementTarget,ContactAddQueuePage,ContactAddQueueItem} from '../../../../packages/application/src/contact-point-add-contract.js';
 import type {ScopedRegistryPeoplePage} from '../server/persistence/scoped-access-reader.js';
 import {AffiliatedPersonManagement} from './affiliated-person-management.js';
-import {ScopedContactPoints} from './scoped-contact-points.js';
+import {ContactLifecycleManagement} from './contact-lifecycle-management.js';
+import type {ContactLifecycleQueuePage} from '../../../../packages/application/src/contact-point-lifecycle-contract.js';
 
 const BASE='/api/scoped/registry/contact-management';
 const statusLabels={PROPOSED:'確認待ち',VERIFIED:'確認済み',COMMITTED:'登録確定',REJECTED:'差し戻し'};
@@ -42,7 +43,7 @@ export function ContactManagement({csrf,disabled}:{csrf:string;disabled:boolean}
    {page&&!page.items.length&&<p>管理できる企業はありません。</p>}
    <ul>{page?.items.map(item=><li key={item.recipientId}><button type="button" className="secondary" disabled={locked||busy}
     onClick={()=>setTarget(item)}>{item.organizationName} ／ {item.serviceName}</button>
-    <small>{item.canPropose?'登録申請':''}{item.canPropose&&item.canReview?'・':''}{item.canReview?'確認・確定':''}</small></li>)}</ul>
+    <small>{[item.canPropose?'登録申請':'',item.canUpdate?'変更申請':'',item.canReview?'確認・確定':''].filter(Boolean).join('・')}</small></li>)}</ul>
    {page?.nextCursor&&<button type="button" disabled={locked||busy} onClick={()=>setCursor(page.nextCursor)}>次へ</button>}
    {cursor&&<button type="button" className="secondary" disabled={locked||busy} onClick={()=>setCursor(null)}>先頭へ</button>}
   </>}
@@ -54,16 +55,16 @@ export function ContactManagement({csrf,disabled}:{csrf:string;disabled:boolean}
 }
 
 function ContactTarget({csrf,target,disabled,onBusy}:{csrf:string;target:ContactManagementTarget;disabled:boolean;onBusy:(busy:boolean)=>void}){
- const [permissions,setPermissions]=useState<{canPropose:boolean;canReview:boolean}|null>(null);
+ const [permissions,setPermissions]=useState<Pick<ContactLifecycleQueuePage,'canPropose'|'canUpdate'|'canReplace'|'canReview'>|null>(null);
  const [error,setError]=useState(''),[revision,setRevision]=useState(0);
- const [proposing,setProposing]=useState(false),[reviewing,setReviewing]=useState(false),[personBusy,setPersonBusy]=useState(false);
- useEffect(()=>{onBusy(proposing||reviewing||personBusy);return()=>onBusy(false);},[proposing,reviewing,personBusy,onBusy]);
+ const [proposing,setProposing]=useState(false),[reviewing,setReviewing]=useState(false),[personBusy,setPersonBusy]=useState(false),[lifecycleBusy,setLifecycleBusy]=useState(false);
+ useEffect(()=>{onBusy(proposing||reviewing||personBusy||lifecycleBusy);return()=>onBusy(false);},[proposing,reviewing,personBusy,lifecycleBusy,onBusy]);
  const query=new URLSearchParams({serviceId:target.serviceId,organizationId:target.organizationId});
  const queueUrl=BASE+'/queue?'+query;
  useEffect(()=>{
   let active=true;setPermissions(null);setError('');
-  api<ContactAddQueuePage>(queueUrl+'&mode=OWN&limit=1')
-   .then(r=>{if(active)setPermissions({canPropose:r.canPropose,canReview:r.canReview});})
+  api<ContactLifecycleQueuePage>(BASE+'/lifecycle/queue?'+query+'&mode=OWN&limit=1')
+   .then(r=>{if(active)setPermissions({canPropose:r.canPropose,canUpdate:r.canUpdate,canReplace:r.canReplace,canReview:r.canReview});})
    .catch(()=>{if(active)setError('管理権限を確認できませんでした。企業を選択し直してください。');});
   return()=>{active=false;};
  },[queueUrl]);
@@ -71,11 +72,11 @@ function ContactTarget({csrf,target,disabled,onBusy}:{csrf:string;target:Contact
   <h3>{target.organizationName}</h3><p>{target.serviceName}</p>
   {error&&<p role="alert">{error}</p>}
   {permissions&&<>
-   <AffiliatedPersonManagement csrf={csrf} target={target} permissions={permissions} disabled={disabled||proposing||reviewing} onBusy={setPersonBusy} onChanged={()=>setRevision(v=>v+1)}/>
-   <ScopedContactPoints key={target.recipientId+':'+revision} serviceId={target.serviceId} organizationId={target.organizationId}/>
-   {permissions.canPropose&&<ContactAddForm csrf={csrf} target={target} disabled={disabled||reviewing||personBusy} onBusy={setProposing} onSubmitted={()=>setRevision(v=>v+1)}/>}
-   {permissions.canPropose&&<ContactQueue csrf={csrf} url={queueUrl} mode="OWN" revision={revision} disabled={disabled||proposing||reviewing||personBusy} onBusy={()=>{}} onCommitted={()=>{}}/>}
-   {permissions.canReview&&<ContactQueue csrf={csrf} url={queueUrl} mode="REVIEW" revision={revision} disabled={disabled||proposing||personBusy} onBusy={setReviewing} onCommitted={()=>setRevision(v=>v+1)}/>}
+   <AffiliatedPersonManagement csrf={csrf} target={target} permissions={permissions} disabled={disabled||proposing||reviewing||lifecycleBusy} onBusy={setPersonBusy} onChanged={()=>setRevision(v=>v+1)}/>
+   <ContactLifecycleManagement csrf={csrf} target={target} permissions={permissions} revision={revision} disabled={disabled||proposing||reviewing||personBusy||lifecycleBusy} onBusy={setLifecycleBusy} onChanged={()=>setRevision(v=>v+1)}/>
+   {permissions.canPropose&&<ContactAddForm csrf={csrf} target={target} disabled={disabled||reviewing||personBusy||lifecycleBusy} onBusy={setProposing} onSubmitted={()=>setRevision(v=>v+1)}/>}
+   {permissions.canPropose&&<ContactQueue csrf={csrf} url={queueUrl} mode="OWN" revision={revision} disabled={disabled||proposing||reviewing||personBusy||lifecycleBusy} onBusy={()=>{}} onCommitted={()=>{}}/>}
+   {permissions.canReview&&<ContactQueue csrf={csrf} url={queueUrl} mode="REVIEW" revision={revision} disabled={disabled||proposing||personBusy||lifecycleBusy} onBusy={setReviewing} onCommitted={()=>setRevision(v=>v+1)}/>}
   </>}
  </>;
 }

@@ -342,3 +342,51 @@ describe('B4a Contact Point lifecycle',()=>{
   expect(await state(contact)).toMatchObject({usage_state:'ACTIVE',contact_revision:2});
  });
 });
+
+describe('B4b lifecycle HTTP boundary',()=>{
+ it('allows update-only navigation, isolates history, rejects unauthorized replacement and confirms retirement',async()=>{
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic' where id=$1",[proposerGrant,ids.operator]);
+  const g=randomUUID(),contact=randomUUID(),foreign=randomUUID();
+  await db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,service_recipient_id,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE_RECIPIENT',$6,'REGISTRY',array['READ','UPDATE'],now()-interval '1 day',$7)`,
+   [g,ids.tenant,proposer,ids.service,ids.contract,recipient,ids.operator]);
+  for(const [id,org] of [[contact,ids.organization],[foreign,otherOrg]])await db.admin.query(`
+   insert into factact.contact_points(id,tenant_id,organization_id,display_phone,normalized_phone,source,observed_at,verification_state)
+   values($1,$2,$3,'03-0000-0000','0300000000','synthetic',now()-interval '1 day','UNVERIFIED')`,[id,ids.tenant,org]);
+  const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',databaseUrl:'postgresql://test',
+   oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,issuer:'https://accounts.google.com' as const,
+   clientId:'test',clientSecret:'test',redirectUri:'http://localhost:5173/auth/callback'};
+  const app=createApp(config,identity,{authorizationUrl:()=>'',verifyCallback:async()=>({issuer,subject:'unused'})},
+   pino({level:'silent'}),undefined,undefined,undefined,undefined,undefined,new PgScopedAccessReader(db.runtime));
+  const base='/api/scoped/registry/contact-management',pToken='contact-add-synthetic-proposer',rToken='contact-add-synthetic-reviewer';
+  const post=(path:string,token:string,body:object,csrf='csrf')=>request(app).post(base+path).set('Cookie','factact_session='+token)
+   .set('Origin',config.origin).set('x-csrf-token',csrf).send(body);
+  const queue=(token:string,mode:string,org=ids.organization)=>request(app).get(base+'/lifecycle/queue?serviceId='+ids.service+'&organizationId='+org+'&mode='+mode)
+   .set('Cookie','factact_session='+token);
+  const directory=(await post('/directory',pToken,{q:''}).expect(200)).body.data;
+  expect(directory.items).toEqual([expect.objectContaining({organizationId:ids.organization,canUpdate:true,canPropose:false,canReview:false})]);
+  expect((await queue(pToken,'OWN').expect(200)).body.data).toMatchObject({canPropose:false,canUpdate:true,canReplace:false,canReview:false,items:[]});
+  await queue(pToken,'OWN',otherOrg).expect(404);
+  const input={requestId:randomUUID(),serviceId:ids.service,organizationId:ids.organization,contactId:contact,operation:'RETIRE',
+   expectedRevision:0,evidenceAt:null,replacementPhone:null,sourceLabel:'合成資料',reason:'旧番号停止'};
+  await request(app).post(base+'/lifecycle/proposals').send(input).expect(401);
+  await post('/lifecycle/proposals',pToken,input,'bad').expect(403);
+  await post('/lifecycle/proposals',pToken,{...input,contactId:foreign}).expect(404);
+  await post('/lifecycle/proposals',pToken,{...input,operation:'REPLACE',replacementPhone:'090-0000-0000'}).expect(404);
+  await post('/lifecycle/proposals',pToken,{...input,operation:'VERIFY'}).expect(400);
+  const proposed=(await post('/lifecycle/proposals',pToken,input).expect(202)).body.data;
+  expect((await post('/lifecycle/proposals',pToken,input).expect(202)).body.data).toEqual(proposed);
+  expect((await queue(pToken,'OWN').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,status:'PROPOSED',operation:'RETIRE',phone:'03-0000-0000',previousUsageState:'ACTIVE'})]);
+  expect((await queue(pToken,'REVIEW').expect(200)).body.data.items).toEqual([]);
+  expect((await queue(rToken,'REVIEW').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId})]);
+  const body={attestation:'REVIEWED_CONTACT_LIFECYCLE_V1',summary:'合成資料確認'};
+  await post('/lifecycle/changes/'+proposed.changeId+'/confirm',pToken,body).expect(404);
+  await post('/lifecycle/changes/'+proposed.changeId+'/confirm',rToken,body).expect(200);
+  await post('/lifecycle/changes/'+proposed.changeId+'/confirm',rToken,body).expect(200);
+  expect((await queue(rToken,'REVIEW').expect(200)).body.data.items).toEqual([]);
+  expect((await queue(pToken,'OWN').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,status:'COMMITTED',previousUsageState:'ACTIVE'})]);
+  expect((await db.admin.query('select usage_state,contact_revision from factact.contact_points where id=$1',[contact])).rows).toEqual([{usage_state:'RETIRED',contact_revision:1}]);
+  expect((await db.admin.query('select usage_state,contact_revision from factact.contact_points where id=$1',[foreign])).rows).toEqual([{usage_state:'ACTIVE',contact_revision:0}]);
+ });
+});

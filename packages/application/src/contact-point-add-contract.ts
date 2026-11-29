@@ -3,7 +3,7 @@ export type ContactAddInput=ContactPointAddDraft;
 export interface ContactAddPrincipal {tenantId:string;sessionHash:string}
 export interface ContactManagementTarget {
  recipientId:string;serviceId:string;serviceName:string;organizationId:string;organizationName:string;
- canPropose:boolean;canReview:boolean;
+ canPropose:boolean;canUpdate:boolean;canReview:boolean;
 }
 export interface ContactManagementDirectory {items:ContactManagementTarget[];nextCursor:string|null}
 export interface ContactAddQueueItem {
