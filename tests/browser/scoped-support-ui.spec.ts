@@ -967,3 +967,54 @@ test('B3b creates a new affiliated Person through independent review and selects
  expect((await db.admin.query('select count(*)::int n from factact.contact_points where person_id=$1',[person])).rows[0].n).toBe(0);
  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
 });
+
+test('B4b update-only actor retires an existing number through independent review',async({page,browser})=>{
+ test.setTimeout(90_000);
+ const reviewer=randomUUID(),token='lifecycle-review-'+randomUUID(),contact=randomUUID();
+ await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'lifecycle-review@example.invalid','Lifecycle reviewer','ACTIVE')",[reviewer,ids.tenant]);
+ const issuer='https://seed.example.invalid',subject='lifecycle-review-'+reviewer;
+ await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,is_login_default) values($1,$2,$3,$4,true)`,[issuer,subject,ids.tenant,reviewer]);
+ await new PgIdentityStore(db.runtime,db.oidc).createVerifiedSession(tokenHash(token),{tenantId:ids.tenant,operatorId:reviewer},'csrf-lifecycle',{issuer,subject});
+ await grantRegistryA(['READ','UPDATE']);await grantRegistryA(['READ','REVIEW','APPROVE'],reviewer);
+ await db.admin.query(`insert into factact.contact_points(id,tenant_id,organization_id,display_phone,normalized_phone,source,observed_at,verification_state)
+  values($1,$2,$3,'03-0000-0000','0300000000','synthetic',now()-interval '1 day','UNVERIFIED')`,[contact,ids.tenant,ids.organization]);
+ const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
+ page.on('dialog',d=>void d.accept());await login(page);
+ const management=page.locator('section[aria-label="顧客企業の連絡先管理"]');
+ await management.getByRole('button',{name:'連絡先管理を開く'}).click();
+ await management.getByRole('button',{name:/Example株式会社/}).click();
+ const lifecycle=management.locator('section[aria-label="電話番号の変更・確認管理"]');
+ const directory=lifecycle.locator('section[aria-label="電話番号・連絡先"]');
+ await directory.getByRole('button',{name:'連絡先を確認'}).click();
+ await directory.getByRole('button',{name:'この電話番号の変更・確認'}).click();
+ const form=lifecycle.locator('section[aria-label="電話番号の変更申請"]');
+ await expect(form.getByLabel('操作').locator('option[value="REPLACE"]')).toHaveCount(0);
+ await form.getByLabel('操作').selectOption('RETIRE');
+ await form.getByLabel('情報の出所').fill('合成顧客資料');
+ await form.getByLabel('変更・確認理由').fill('番号の利用停止');
+ await form.getByRole('button',{name:'変更を申請',exact:true}).click();
+ await expect(form.getByText('変更申請を受け付けました。別の確認者による確定が必要です。')).toBeVisible();
+ expect((await db.admin.query('select usage_state from factact.contact_points where id=$1',[contact])).rows).toEqual([{usage_state:'ACTIVE'}]);
+ const context=await browser.newContext();
+ try{
+  await context.addCookies([{name:'factact_session',value:token,url:origin,httpOnly:true}]);
+  const review=await context.newPage();review.on('dialog',d=>void d.accept());await review.goto(origin);
+  const m=review.locator('section[aria-label="顧客企業の連絡先管理"]');
+  await m.getByRole('button',{name:'連絡先管理を開く'}).click();
+  await m.getByRole('button',{name:/Example株式会社/}).click();
+  const q=m.locator('section[aria-label="電話番号変更の確認待ち"]');
+  await q.getByRole('button',{name:'確認する',exact:true}).click();
+  await expect(q.getByText('利用停止 ／ 確認待ち')).toBeVisible();
+  await q.getByRole('button',{name:'変更内容を確認'}).click();
+  await q.getByLabel('変更内容・資料の確認理由').fill('独立した資料確認');
+  await q.getByRole('button',{name:'確認して変更を確定'}).click();
+  await expect(q.getByText('電話番号の変更・確認を確定しました。')).toBeVisible();
+ }finally{await context.close();}
+ expect((await db.admin.query('select usage_state,contact_revision from factact.contact_points where id=$1',[contact])).rows).toEqual([{usage_state:'RETIRED',contact_revision:1}]);
+ await directory.getByRole('button',{name:'最新情報を確認'}).click();
+ await expect(directory.getByText('利用状態：利用停止')).toBeVisible();
+ await directory.getByRole('button',{name:'この電話番号の変更・確認'}).click();
+ await expect(form.getByLabel('操作').locator('option[value="REINSTATE"]')).toHaveCount(1);
+ await expect(form.getByLabel('操作').locator('option[value="RETIRE"]')).toHaveCount(0);
+ expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+});
