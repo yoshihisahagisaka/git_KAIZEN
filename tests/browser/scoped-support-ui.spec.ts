@@ -753,8 +753,8 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  await entry.getByLabel('取込ファイル').setInputFiles(fileURLToPath(new URL('../fixtures/initial-import/organizations.csv',import.meta.url)));
  await expect(entry.getByText('確認対象 4 行 / 入力エラー 0 行')).toBeVisible();
  await entry.getByRole('button',{name:'表示中の企業を既存顧客と照合'}).click();
- const rowA=entry.getByRole('row').filter({has:entry.getByLabel('2 行の確認')});
- const rowC=entry.getByRole('row').filter({has:entry.getByLabel('5 行の確認')});
+ const rowA=entry.getByRole('row').filter({has:page.getByLabel('2 行の確認',{exact:true})});
+ const rowC=entry.getByRole('row').filter({has:page.getByLabel('5 行の確認',{exact:true})});
  await entry.getByLabel('2 行の確認').selectOption('NEW');
  await rowA.getByLabel('新規と判断する理由').fill('合成会員一覧で企業を確認');
  await rowA.getByLabel('電話番号も未確認情報として追加').check();
