@@ -1,0 +1,101 @@
+import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {beforeAll,beforeEach,afterAll,describe,expect,it} from 'vitest';
+import request from 'supertest';
+import pino from 'pino';
+import {ids,testDatabase} from '../fixtures/database.js';
+import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
+import {PgIdentityStore} from '../../apps/web/src/server/persistence/identity-store.js';
+import {PgScopedAccessReader} from '../../apps/web/src/server/persistence/scoped-access-reader.js';
+import {createApp} from '../../apps/web/src/server/app.js';
+import {previewCustomerImport} from '../../packages/application/src/customer-import-preview.js';
+
+const issuer='https://accounts.google.com',proposer=randomUUID(),reviewer=randomUUID(),other=randomUUID();
+const pToken='import-http-proposer',rToken='import-http-reviewer',oToken='import-http-other';
+const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',databaseUrl:'postgresql://test',
+ oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,issuer:issuer as 'https://accounts.google.com',
+ clientId:'test',clientSecret:'test',redirectUri:'http://localhost:5173/auth/callback'};
+let db:Awaited<ReturnType<typeof testDatabase>>,store:PgIdentityStore,app:ReturnType<typeof createApp>;
+let proposerGrant:string;
+const base='/api/scoped/initial-import/services/'+ids.service;
+const get=(path:string,token:string)=>request(app).get(path).set('Cookie','factact_session='+token);
+const post=(path:string,token:string,body:object,csrf='csrf')=>request(app).post(path)
+ .set('Cookie','factact_session='+token).set('Origin',config.origin).set('x-csrf-token',csrf).send(body);
+async function actor(id:string,token:string,ops:string[]){
+ await db.admin.query(`insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,$3,$4,'ACTIVE')`,[id,ids.tenant,token+'@example.invalid',token]);
+ await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,is_login_default) values($1,$2,$3,$4,true)`,[issuer,token,ids.tenant,id]);
+ await store.createVerifiedSession(tokenHash(token),{tenantId:ids.tenant,operatorId:id},'csrf',{issuer,subject:token});
+ const g=randomUUID();
+ if(ops.length)await db.admin.query(`insert into factact.scoped_actor_grants
+ (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+ values($1,$2,$3,$4,$5,'SERVICE','REGISTRY',$6,now()-interval '1 day',$7)`,[g,ids.tenant,id,ids.service,ids.contract,ops,ids.operator]);
+ return g;
+}
+beforeAll(async()=>{
+ db=await testDatabase();store=new PgIdentityStore(db.runtime,db.oidc);
+ app=createApp(config,store,{authorizationUrl:()=>'',verifyCallback:async()=>({issuer,subject:'unused'})},
+  pino({level:'silent'}),undefined,undefined,undefined,new PgScopedAccessReader(db.runtime,{now:()=>new Date().toISOString()}));
+},120_000);
+beforeEach(async()=>{
+ await db.reset();
+ proposerGrant=await actor(proposer,pToken,['READ','CREATE']);
+ await actor(reviewer,rToken,['READ','REVIEW','APPROVE']);
+ await actor(other,oToken,[]);
+},60_000);
+afterAll(async()=>await db?.close(),60_000);
+const row=(n:number,name:string,phone:string|null=null)=>({requestId:randomUUID(),row:n,name,phone,existingId:null,
+ addPhone:phone!==null,enrollNew:true,reason:'合成資料での初期情報確認'});
+const batch=(rows:ReturnType<typeof row>[])=>({sourceLabel:'synthetic organizations.csv',rows});
+const confirm=(id:string,token=rToken)=>post('/api/scoped/initial-import/changes/'+id+'/confirm',token,
+ {attestation:'REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1',summary:'合成資料を独立確認'});
+describe('initial import page batch and review UI HTTP boundary',()=>{
+ it('uses actual synthetic CSV, submits a page atomically, separates own and review queues, confirms and replays',async()=>{
+  const preview=previewCustomerImport(readFileSync(new URL('../fixtures/initial-import/organizations.csv',import.meta.url),'utf8'));
+  if(!preview.ok)throw Error('fixture invalid');
+  const first=preview.rows[0]!,second=preview.rows[3]!;
+  const input=batch([row(first.row,first.company,first.phone),row(second.row,second.company,second.phone)]);
+  const result=await post(base+'/proposals',pToken,input).expect(202);
+  const changes=result.body.data.rows as {row:number;changeId:string}[];
+  expect(changes).toHaveLength(2);
+  expect((await post(base+'/proposals',pToken,input).expect(202)).body.data.rows).toEqual(changes);
+  expect((await db.admin.query('select count(*)::int n from factact.initial_organization_import_requests')).rows[0].n).toBe(2);
+  const own=(await get(base+'/queue?mode=OWN',pToken).expect(200)).body.data;
+  expect(own).toMatchObject({canPropose:true,canReview:false});
+  expect(own.items).toHaveLength(2);
+  expect(own.items.every((x:{status:string})=>x.status==='PROPOSED')).toBe(true);
+  expect((await get(base+'/queue?mode=REVIEW',pToken).expect(200)).body.data.items).toEqual([]);
+  expect((await get(base+'/queue?mode=OWN',rToken).expect(200)).body.data.items).toEqual([]);
+  const firstPage=(await get(base+'/queue?mode=REVIEW&limit=1',rToken).expect(200)).body.data;
+  expect(firstPage).toMatchObject({canPropose:false,canReview:true,items:[{status:'PROPOSED'}]});
+  expect(firstPage.nextCursor).toBeTruthy();
+  const next=(await get(base+'/queue?mode=REVIEW&limit=1&cursor='+firstPage.nextCursor,rToken).expect(200)).body.data;
+  expect(next.items).toHaveLength(1);expect(next.items[0].changeId).not.toBe(firstPage.items[0].changeId);
+  await confirm(changes[0]!.changeId,pToken).expect(404);
+  await confirm(changes[0]!.changeId).expect(200);
+  await confirm(changes[0]!.changeId).expect(200);
+  const latest=(await get(base+'/queue?mode=OWN',pToken).expect(200)).body.data;
+  expect(latest.items.find((x:{changeId:string})=>x.changeId===changes[0]!.changeId)).toMatchObject({status:'COMMITTED'});
+  expect((await get(base+'/queue?mode=REVIEW',rToken).expect(200)).body.data.items).toHaveLength(1);
+  expect((await db.admin.query('select verification_state from factact.contact_points')).rows).toEqual([{verification_state:'UNVERIFIED'}]);
+ });
+ it('denies unsafe input, unauthenticated or unauthorized actors and rolls back an entire invalid page',async()=>{
+  const input=batch([row(2,'株式会社ダミー初期'),row(3,'株式会社Example')]);
+  await request(app).get(base+'/queue').expect(401);
+  await get(base+'/queue',oToken).expect(404);
+  await post(base+'/proposals',pToken,input,'invalid').expect(403);
+  await post(base+'/proposals',rToken,input).expect(404);
+  await post(base+'/proposals',pToken,{...input,actorId:proposer}).expect(400);
+  await post(base+'/proposals',pToken,batch([row(2,'A'),row(2,'B')])).expect(400);
+  await post(base+'/proposals',pToken,input).expect(409);
+  expect((await db.admin.query('select count(*)::int n from factact.initial_organization_import_requests')).rows[0].n).toBe(0);
+  await get('/api/scoped/initial-import/services/'+randomUUID()+'/queue',pToken).expect(404);
+ });
+ it('hides pending items after proposer revocation and denies stale confirmation',async()=>{
+  const result=await post(base+'/proposals',pToken,batch([row(2,'株式会社ダミー失効')])).expect(202);
+  const change=result.body.data.rows[0].changeId;
+  await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic' where id=$1`,[proposerGrant,ids.operator]);
+  await get(base+'/queue',pToken).expect(404);
+  expect((await get(base+'/queue?mode=REVIEW',rToken).expect(200)).body.data.items).toEqual([]);
+  await confirm(change).expect(404);
+ });
+});

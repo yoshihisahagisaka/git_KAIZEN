@@ -27,7 +27,7 @@ export function InitialImportEntry({csrf,serviceId}:{csrf:string;serviceId:strin
  },[base,csrf]);
  if(!permission?.canPropose&&!permission?.canReview)return null;
  return <section className="card" aria-label="初期情報インポート">
-  {permission.canPropose&&<><button type="button" className="secondary" onClick={()=>setOpen(!open)}>{open?'初期情報インポートを閉じる':'初期情報インポート'}</button>
+  {permission.canPropose&&<><button type="button" className="secondary" onClick={()=>{if(!open||window.confirm('取込画面を閉じますか？未送信の入力や結果不明の申請は失われます。送信済みの申請は申請履歴で確認できます。'))setOpen(!open);}}>{open?'初期情報インポートを閉じる':'初期情報インポート'}</button>
    {open&&<InitialImportPreviewPanel csrf={csrf} base={base} onSubmitted={()=>setQueueRevision(v=>v+1)}/>}
    <InitialImportQueue csrf={csrf} base={base} mode="OWN" revision={queueRevision}/>
   </>}
@@ -85,7 +85,7 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
   finally{if(revision.current===token)setBusy(false);}
  }
  function move(next:number){if(inFlight.current||retryPending)return;revision.current++;setPage(next);setMatches(null);setError('');setBusy(false);}
- const plan=preview?.kind==='ORGANIZATION'&&preview.result.ok?buildInitialImportPlan({kind:'ORGANIZATION',preview:preview.result},Object.entries(choices).map(([row,choice])=>({row:Number(row),choice})),Object.values(reviewMatches).map(m=>({row:m.row,candidateIds:m.items.map(c=>c.organizationId),tooMany:m.tooMany}))):null;
+ const plan=preview?.kind==='ORGANIZATION'&&preview.result.ok?buildInitialImportPlan({kind:'ORGANIZATION',preview:preview.result},Object.entries(choices).filter(([row])=>!submitted[Number(row)]).map(([row,choice])=>({row:Number(row),choice})),Object.values(reviewMatches).map(m=>({row:m.row,candidateIds:m.items.map(c=>c.organizationId),tooMany:m.tooMany}))):null;
  function choose(row:number,value:string){if(submitted[row]||retryPending)return;setChoices(old=>{const next={...old};if(value==='')delete next[row];else if(value==='HOLD')next[row]={kind:'HOLD'};else if(value==='NEW')next[row]={kind:'NEW',reason:''};else if(value.startsWith('REUSE:'))next[row]={kind:'REUSE',entityId:value.slice(6)};return next;});}
  const pagePlan=plan?.ok?plan.rows.filter(r=>rows.some(x=>x.row===r.row)&&!submitted[r.row]):[];
  async function submitPage(){
@@ -99,7 +99,9 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
     reason:r.reason??'既存企業の再利用を選択',
    }))};
   }
-  const payload=pending.current;inFlight.current=true;setBusy(true);setRetryPending(true);setError('');setNotice('');
+  const payload=pending.current;
+  if(new TextEncoder().encode(JSON.stringify(payload)).length>15*1024){pending.current=null;setError('申請内容が大きすぎます。一部を保留にして申請件数を減らしてください。');return;}
+  inFlight.current=true;setBusy(true);setRetryPending(true);setError('');setNotice('');
   try{
    const result=await api<{rows:{row:number;changeId:string}[]}>(base+'/proposals',csrf,payload);
    if(result.rows.length!==payload.rows.length||result.rows.some((r,i)=>r.row!==payload.rows[i]?.row||!r.changeId))throw Error('unexpected proposal result');
@@ -128,7 +130,7 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
    {!!valid.errors.length&&<details><summary>入力エラー（先頭100件）</summary><ul>{valid.errors.slice(0,100).map(r=><li key={r.row}>{r.row} 行: {r.issues.map(i=>rowIssues[i]).join('、')}</li>)}</ul></details>}
    <p>同名・同一連絡先は候補です。自動統合しません。関連行番号は各最大20件です。</p>
    {kind==='PERSON'&&<p>社員の既存登録情報との照合・登録は未対応です。所属企業・権限の選択は次の段階で実装します。</p>}
-   {plan&&<section aria-label="登録候補の確認結果"><h3>登録候補の確認状況</h3>{plan.ok?<p>登録候補 {plan.rows.length} 行 / 保留 {plan.heldRows.length} 行 / 未確認 {plan.unreviewedRows.length} 行 / 入力エラー {plan.invalidRows.length} 行</p>:<p role="alert">確認内容を見直してください（{plan.row??'—'} 行）。同じ対象への重複登録候補や理由未入力は確定できません。</p>}<p>申請は確認待ちになります。既存の企業名は変更されません。</p></section>}
+   {plan&&<section aria-label="登録候補の確認結果"><h3>登録候補の確認状況</h3>{plan.ok?<p>登録候補 {plan.rows.length} 行 / 申請受付済 {Object.keys(submitted).length} 行 / 保留 {plan.heldRows.length} 行 / 未確認 {plan.unreviewedRows.filter(row=>!submitted[row]).length} 行 / 入力エラー {plan.invalidRows.length} 行</p>:<p role="alert">確認内容を見直してください（{plan.row??'—'} 行）。同じ対象への重複登録候補や理由未入力は確定できません。</p>}<p>申請は確認待ちになります。既存の企業名は変更されません。</p></section>}
    {!!rows.length&&<>
     {kind==='ORGANIZATION'&&<button type="button" disabled={busy||retryPending} onClick={()=>void lookup()}>表示中の企業を既存顧客と照合</button>}
     <div style={{overflowX:'auto'}}><table><thead><tr><th>行</th><th>名称</th><th>連絡先</th><th>ファイル内候補</th>{kind==='ORGANIZATION'&&<><th>既存企業候補</th><th>登録候補の確認</th></>}</tr></thead>
