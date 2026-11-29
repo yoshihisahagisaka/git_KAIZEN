@@ -1208,6 +1208,20 @@ export class PgScopedAccessReader {
    return rows[0]!.data;
   },true);
  }
+ async initialImportConfirmBatch(principal:InitialImportSession,serviceId:string,changeIds:string[],summary:string):Promise<string[]>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{ids:string[]}>('select factact.initial_org_import_confirm_batch_session($1,$2,$3::uuid[],$4) ids',
+    [principal.sessionHash,serviceId,changeIds,summary]);
+   return rows[0]!.ids;
+  });
+ }
+ async initialImportReturn(principal:InitialImportSession,changeId:string,reason:string):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.initial_org_import_return_session($1,$2,$3) id',
+    [principal.sessionHash,changeId,reason]);
+   return rows[0]!.id;
+  });
+ }
  async initialImportConfirm(principal:InitialImportSession,changeId:string,summary:string):Promise<string>{
   return withTenant(this.pool,principal.tenantId,async db=>{
    const {rows}=await db.query<{id:string}>('select factact.initial_org_import_confirm_session($1,$2,$3) id',
