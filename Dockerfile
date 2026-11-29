@@ -1,5 +1,5 @@
 # ADAPT: atlib-msp-customer-portal/Dockerfile; clean FACTACT dependencies and Node 24.
-FROM node:24-bookworm-slim AS build
+FROM node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 COPY apps/web/package.json apps/web/package.json
@@ -12,7 +12,7 @@ COPY packages ./packages
 COPY scripts/request-push-delivery.ts ./scripts/request-push-delivery.ts
 RUN npm run build
 
-FROM node:24-bookworm-slim AS runtime
+FROM node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --chmod=0644 package.json package-lock.json .npmrc ./
@@ -28,3 +28,20 @@ RUN chmod -R a+rX /app/dist
 USER node
 EXPOSE 8080
 CMD ["node", "dist/server/main.js"]
+
+# Verified runtime-only candidate. Do not deploy before security Gate PASS.
+FROM gcr.io/distroless/nodejs24-debian13@sha256:675c532423b908f9e56f9d60a4e62309b63cd2a3175acb90a46b96f7ee68e121 AS final
+ENV NODE_ENV=production
+WORKDIR /app
+
+COPY --from=runtime /app/package.json ./package.json
+COPY --from=runtime /app/package-lock.json ./package-lock.json
+COPY --from=runtime /app/apps ./apps
+COPY --from=runtime /app/packages ./packages
+COPY --from=runtime /app/node_modules ./node_modules
+COPY --from=runtime /app/dist ./dist
+
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/nodejs/bin/node"]
+CMD ["dist/server/main.js"]
