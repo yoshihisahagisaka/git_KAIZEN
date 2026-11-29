@@ -1,4 +1,8 @@
 import {randomUUID} from 'node:crypto';
+import request from 'supertest';
+import pino from 'pino';
+import {createApp} from '../../apps/web/src/server/app.js';
+import {PgScopedAccessReader} from '../../apps/web/src/server/persistence/scoped-access-reader.js';
 import {beforeAll,beforeEach,afterAll,describe,expect,it} from 'vitest';
 import {ids,testDatabase} from '../fixtures/database.js';
 import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
@@ -93,5 +97,46 @@ describe('B2b typed Contact Point DB addition',()=>{
   await expect(db.runtime.query("update factact.contact_points set verification_state='VERIFIED'")).rejects.toMatchObject({code:'42501'});
   expect((await withTenant(db.runtime,ids.tenant,c=>c.query('select id from factact.changes where id=$1',[change]))).rowCount).toBe(0);
   expect((await db.admin.query('select count(*)::int n from factact.contact_points')).rows[0].n).toBe(0);
+ });
+});
+
+describe('B2b-2 Contact Point management HTTP boundary',()=>{
+ it('lists only authorized organizations, submits an explicit Person batch and confirms through separate reviewer queue',async()=>{
+  const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',databaseUrl:'postgresql://test',
+   oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,issuer:'https://accounts.google.com' as const,
+   clientId:'test',clientSecret:'test',redirectUri:'http://localhost:5173/auth/callback'};
+  const app=createApp(config,identity,{authorizationUrl:()=>'',verifyCallback:async()=>({issuer,subject:'unused'})},
+   pino({level:'silent'}),undefined,undefined,undefined,undefined,undefined,new PgScopedAccessReader(db.runtime));
+  const base='/api/scoped/registry/contact-management',pToken='contact-add-synthetic-proposer',rToken='contact-add-synthetic-reviewer';
+  const post=(path:string,token:string,body:object,csrf='csrf')=>request(app).post(base+path).set('Cookie','factact_session='+token)
+   .set('Origin',config.origin).set('x-csrf-token',csrf).send(body);
+  const queue=(token:string,mode:string,org=ids.organization)=>request(app).get(base+'/queue?serviceId='+ids.service+'&organizationId='+org+'&mode='+mode)
+   .set('Cookie','factact_session='+token);
+  await request(app).post(base+'/directory').send({q:''}).expect(401);
+  await post('/directory',pToken,{q:''},'bad').expect(403);
+  const directory=(await post('/directory',pToken,{q:''}).expect(200)).body.data;
+  expect(directory.items).toEqual([expect.objectContaining({recipientId:recipient,organizationId:ids.organization,canPropose:true,canReview:false})]);
+  const reviewDirectory=(await post('/directory',rToken,{q:''}).expect(200)).body.data;
+  expect(reviewDirectory.items).toEqual([expect.objectContaining({recipientId:recipient,canPropose:false,canReview:true})]);
+  expect((await post('/directory',pToken,{q:'Other synthetic'}).expect(200)).body.data.items).toEqual([]);
+  await queue(pToken,'OWN',otherOrg).expect(404);
+  const input={requestId:randomUUID(),serviceId:ids.service,owner:{kind:'PERSON',organizationId:ids.organization,personId:person},
+   phones:['03-0000-0000','090-0000-0000'],sourceLabel:'合成資料',reason:'追加'};
+  await post('/proposals',pToken,{...input,owner:{...input.owner,personId:otherPerson}}).expect(404);
+  await post('/proposals',rToken,input).expect(404);
+  await post('/proposals',pToken,{...input,actorId:proposer}).expect(400);
+  await post('/proposals',pToken,{...input,phones:['03-0000-0000','+81 3 0000 0000']}).expect(400);
+  const proposed=(await post('/proposals',pToken,input).expect(202)).body.data;
+  expect((await post('/proposals',pToken,input).expect(202)).body.data).toEqual(proposed);
+  expect((await queue(pToken,'OWN').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,status:'PROPOSED',personId:person})]);
+  expect((await queue(pToken,'REVIEW').expect(200)).body.data.items).toEqual([]);
+  expect((await queue(rToken,'REVIEW').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,numbers:[{displayPhone:'03-0000-0000',normalizedPhone:'0300000000'},{displayPhone:'090-0000-0000',normalizedPhone:'09000000000'}]})]);
+  const review={attestation:'REVIEWED_CONTACT_SOURCE_V1',summary:'独立確認'};
+  await post('/changes/'+proposed.changeId+'/confirm',pToken,review).expect(404);
+  await post('/changes/'+proposed.changeId+'/confirm',rToken,review).expect(200);
+  await post('/changes/'+proposed.changeId+'/confirm',rToken,review).expect(200);
+  expect((await queue(rToken,'REVIEW').expect(200)).body.data.items).toEqual([]);
+  expect((await queue(pToken,'OWN').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,status:'COMMITTED'})]);
+  expect((await db.admin.query('select person_id,verification_state from factact.contact_points order by normalized_phone')).rows).toEqual([{person_id:person,verification_state:'UNVERIFIED'},{person_id:person,verification_state:'UNVERIFIED'}]);
  });
 });

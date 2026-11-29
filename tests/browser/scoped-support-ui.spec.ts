@@ -868,3 +868,50 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  expect((await db.admin.query('select count(*)::int n from factact.public_support_receipt_links l join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id where r.submission_id=$1',[submissionId])).rows[0].n).toBe(0);
  expect((await db.admin.query('select id,status from factact.work where id=any($1::uuid[]) order by id',[baseline.rows.map(r=>r.id)])).rows).toEqual(baseline.rows);
 });
+
+test('B2b-2 standalone Contact Point management adds two numbers without a Work and independently reviews them',async({page,browser})=>{
+ test.setTimeout(90_000);
+ const person=randomUUID(),reviewer=randomUUID(),token='contact-review-'+randomUUID();
+ await db.admin.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,'電話未登録の合成担当者','ACTIVE')",[person,ids.tenant,ids.organization]);
+ await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'contact-review@example.invalid','Contact reviewer','ACTIVE')",[reviewer,ids.tenant]);
+ const issuer='https://seed.example.invalid',subject='contact-review-'+reviewer;
+ await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,is_login_default) values($1,$2,$3,$4,true)`,[issuer,subject,ids.tenant,reviewer]);
+ await new PgIdentityStore(db.runtime,db.oidc).createVerifiedSession(tokenHash(token),{tenantId:ids.tenant,operatorId:reviewer},'csrf-contact',{issuer,subject});
+ await grantRegistryA(['READ','CREATE']);
+ await grantRegistryA(['READ','REVIEW','APPROVE'],reviewer);
+ const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
+ page.on('dialog',d=>void d.accept());
+ await login(page);
+ const management=page.locator('section[aria-label="顧客企業の連絡先管理"]');
+ await expect(management).toHaveCount(1);
+ await management.getByRole('button',{name:'連絡先管理を開く'}).click();
+ await management.getByRole('button',{name:/Example株式会社/}).click();
+ const add=management.locator('section[aria-label="電話番号の追加申請"]');
+ await add.getByRole('button',{name:'電話番号を追加',exact:true}).click();
+ await add.getByLabel('登録先').selectOption(person);
+ await add.getByLabel('電話番号 1',{exact:true}).fill('03-0000-0000');
+ await add.getByRole('button',{name:'電話番号の入力欄を追加'}).click();
+ await add.getByLabel('電話番号 2',{exact:true}).fill('090-0000-0000');
+ await add.getByLabel('情報の出所').fill('合成顧客資料');
+ await add.getByLabel('登録理由').fill('複数番号の事前登録');
+ await add.getByRole('button',{name:'2 番号を追加申請'}).click();
+ await expect(add.getByText('追加申請を受け付けました。別の確認者による確定が必要です。')).toBeVisible();
+ expect((await db.admin.query('select count(*)::int n from factact.contact_points where person_id=$1',[person])).rows[0].n).toBe(0);
+ const context=await browser.newContext();
+ try{
+  await context.addCookies([{name:'factact_session',value:token,url:origin,httpOnly:true}]);
+  const review=await context.newPage();review.on('dialog',d=>void d.accept());await review.goto(origin);
+  const m=review.locator('section[aria-label="顧客企業の連絡先管理"]');
+  await m.getByRole('button',{name:'連絡先管理を開く'}).click();
+  await m.getByRole('button',{name:/Example株式会社/}).click();
+  const q=m.locator('section[aria-label="電話番号の確認待ち"]');
+  await q.getByRole('button',{name:'確認する',exact:true}).click();
+  await expect(q.getByText('電話未登録の合成担当者',{exact:false})).toBeVisible();
+  await q.getByRole('button',{name:'追加内容を確認'}).click();
+  await q.getByLabel('登録先・資料の確認理由').fill('独立した資料確認');
+  await q.getByRole('button',{name:'確認して追加を確定'}).click();
+  await expect(q.getByText('電話番号の追加を確定しました。')).toBeVisible();
+ }finally{await context.close();}
+ expect((await db.admin.query('select normalized_phone,verification_state from factact.contact_points where person_id=$1 order by normalized_phone',[person])).rows).toEqual([{normalized_phone:'0300000000',verification_state:'UNVERIFIED'},{normalized_phone:'09000000000',verification_state:'UNVERIFIED'}]);
+ expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+});
