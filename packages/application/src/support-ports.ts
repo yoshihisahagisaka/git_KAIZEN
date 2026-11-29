@@ -12,6 +12,7 @@ export interface SupportRepository {
  beneficiaryDecisions(eventId:string):Promise<SupportBeneficiaryDecision[]>;
  insertBeneficiaryDecision(decision:SupportBeneficiaryDecision):Promise<void>;
  organizations():Promise<{id:string;name:string;status:string}[]>;
+ hasVisibleCallerOrganization?(name:string):Promise<boolean>;
  callerNamesInOrganization?(organizationId:string):Promise<{displayName:string}[]>;
  insertCallerOrganization(id:string,name:string):Promise<void>;
  insertCallerPerson(id:string,organizationId:string,name:string,email:string|null):Promise<void>;

@@ -2,7 +2,7 @@ import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-recepti
 import {WebReceiptList} from './web-receipt-list.js';
 import type {PublicReceiptView} from '../server/persistence/scoped-access-reader.js';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
-import {api} from './api.js';
+import {api,ApiError} from './api.js';
 import {ScopedBeneficiaryConfirmation} from './scoped-beneficiary-confirmation.js';
 import {MemberReceptionLookup} from './member-reception-lookup.js';
 import {ScopedExistingCallerForm} from './scoped-existing-caller-form.js';
@@ -84,7 +84,7 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
     {...payload,requestId:retry.current.requestId});
    setReceipt(data);retry.current=null;setHeldRevision(n=>n+1);
    if(initialWebReceipt)onWebReceiptRegistered?.();
-  }catch{setError('受付できませんでした。権限や内容を確認してください。通信が不安定な場合は同じ内容で再送してください。');}
+  }catch(e){setError(e instanceof ApiError&&e.code==='DUPLICATE_ORGANIZATION'?'登録済み企業の候補があります。「登録済みの所属・企業」に切り替えて確認してください。':'受付できませんでした。権限や内容を確認してください。通信が不安定な場合は同じ内容で再送してください。');}
   finally{pending.current=false;setBusy(false);}
  }
  return <section className="scoped-intake" aria-label="問い合わせ受付">

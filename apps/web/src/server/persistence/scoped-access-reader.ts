@@ -493,7 +493,23 @@ export class PgScopedAccessReader {
        db,tenantId,actorId,serviceId,this.clock.now(),'READ'
       ))return null;
 
-   const result=await mutation(new PgSupportRepository(db,tenantId));
+   const result=await mutation(new PgSupportRepository(db,tenantId,async name=>{
+    // Same independent SERVICE REGISTRY READ boundary as member search.
+    // A hidden or non-enrolled Organization never changes reception behavior.
+    const current=this.clock.now();
+    const {rows}=await db.query<{contract_id:string}>(`
+     select c.id as contract_id from factact.services s
+     join factact.contract_profiles c on c.tenant_id=s.tenant_id and c.service_id=s.id
+      and c.status='ACTIVE' and c.effective_from<=$3::timestamptz
+      and (c.effective_to is null or c.effective_to>$3::timestamptz)
+     where s.tenant_id=$1 and s.id=$2 and s.status='ACTIVE'`,[tenantId,serviceId,current]);
+    if(rows.length!==1||!await this.authorizedInTransaction(db,actorId,{
+     tenantId,serviceId,contractProfileId:rows[0]!.contract_id,scope:{kind:'SERVICE'},
+     objectKind:'REGISTRY',operation:'READ',
+    },current))return false;
+    const candidates=await this.organizationContactCandidates(db,serviceId,name,'');
+    return candidates.items.some(item=>item.nameEvidence==='EXACT');
+   }));
 
    if(webReceiptId&&
       !await this.scopedCanCreateService(
