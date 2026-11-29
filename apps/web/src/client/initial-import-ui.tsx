@@ -8,7 +8,7 @@ import {InitialImportQueue} from './initial-import-queue.js';
 import type {MemberCandidate} from '../../../../packages/domain/src/contact-match.js';
 
 type Preview={kind:'ORGANIZATION';result:CustomerImportPreview}|{kind:'PERSON';result:PersonImportPreview};
-type Match={row:number;items:MemberCandidate[];tooMany:boolean};
+type Match={row:number;items:(MemberCandidate&{enrollRequired?:boolean})[];tooMany:boolean};
 const PAGE=10;
 const fileIssues={FILE_SIZE:'ファイル容量が上限を超えています。',CSV_SYNTAX:'CSVの形式が正しくありません。',HEADER:'取込種類とヘッダーが一致しません。',ROW_LIMIT:'5000行を超えています。',EMPTY:'データ行がありません。'};
 const rowIssues={COLUMN_COUNT:'列数不一致',COMPANY_REQUIRED:'企業名必須',COMPANY_INVALID:'企業名不正',NAME_REQUIRED:'氏名必須',NAME_INVALID:'氏名不正',EMAIL_INVALID:'メールアドレス不正',PHONE_INVALID:'電話番号不正'};
@@ -95,8 +95,8 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
    if(!window.confirm('表示中の登録候補 '+pagePlan.length+' 件を申請します。まだ登録は確定しません。'))return;
    pending.current={sourceLabel:sourceLabel.trim(),rows:pagePlan.map(r=>({
     requestId:crypto.randomUUID(),row:r.row,name:r.name,phone:r.sourcePhone,existingId:r.entityId,
-    addPhone:!!r.sourcePhone&&phoneChoices[r.row]===true,enrollNew:r.kind==='NEW',
-    reason:r.reason??'既存企業の再利用を選択',
+    addPhone:!!r.sourcePhone&&phoneChoices[r.row]===true,enrollNew:r.kind==='NEW'||reviewMatches[r.row]?.items.find(c=>c.organizationId===r.entityId)?.enrollRequired===true,
+    reason:r.reason??(reviewMatches[r.row]?.items.find(c=>c.organizationId===r.entityId)?.enrollRequired?'自身の受付企業を提供先として追加する候補':'既存企業の再利用を選択'),
    }))};
   }
   const payload=pending.current;
@@ -144,14 +144,14 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
        {r.sharedPhoneRows.length>0&&<div>電話: {r.sharedPhoneRows.join(', ')}</div>}</td>
       {kind==='ORGANIZATION'&&<td>{!m?'未照合':<>{m.tooMany&&<p>候補上限超過・追加確認が必要</p>}
        {!m.items.length&&!m.tooMany&&<p>許可された提供先に候補なし（未登録とは限りません）</p>}
-       <ul>{m.items.map(c=><li key={c.organizationId}>{c.name} {matchLabel[c.nameEvidence]}{c.phoneMatch?' 電話番号一致':''}</li>)}</ul></>}</td>}
+       <ul>{m.items.map(c=><li key={c.organizationId}>{c.name} {c.enrollRequired?'（自身の受付・提供先未登録） ':''}{matchLabel[c.nameEvidence]}{c.phoneMatch?' 電話番号一致':''}</li>)}</ul></>}</td>}
       {kind==='ORGANIZATION'&&<td>
        <label>{r.row} 行の確認<select disabled={busy||retryPending||!!submitted[r.row]} value={choice?.kind==='REUSE'?'REUSE:'+choice.entityId:choice?.kind??''} onChange={e=>choose(r.row,e.target.value)}>
         <option value="">未確認</option><option value="HOLD">保留</option>
-        {m&&!m.tooMany&&<><option value="NEW">新規登録候補（要確認）</option>{m.items.map(c=><option key={c.organizationId} value={'REUSE:'+c.organizationId}>既存企業を再利用：{c.name}</option>)}</>}
+        {m&&!m.tooMany&&<><option value="NEW">新規登録候補（要確認）</option>{m.items.map(c=><option key={c.organizationId} value={'REUSE:'+c.organizationId}>{c.enrollRequired?'既存企業を提供先に追加：':'既存企業を再利用：'}{c.name}</option>)}</>}
        </select></label>
        {choice?.kind==='NEW'&&<label>新規と判断する理由<input maxLength={1000} value={choice.reason} disabled={busy||retryPending||!!submitted[r.row]} onChange={e=>setChoices(old=>({...old,[r.row]:{kind:'NEW',reason:e.target.value}}))}/></label>}
-       {choice?.kind==='NEW'&&<p>確定時にこのサービスの提供先として登録します。</p>}
+       {(choice?.kind==='NEW'||(choice?.kind==='REUSE'&&m?.items.some(c=>c.organizationId===choice.entityId&&c.enrollRequired)))&&<p>確定時にこのサービスの提供先として登録します。既存企業の場合、企業情報は変更しません。</p>}
        {choice&&choice.kind!=='HOLD'&&r.phone&&<label><input type="checkbox" checked={phoneChoices[r.row]===true} disabled={busy||retryPending||!!submitted[r.row]} onChange={e=>setPhoneChoices(old=>({...old,[r.row]:e.target.checked}))}/>電話番号も未確認情報として追加</label>}
        {submitted[r.row]&&<p role="status">申請受付済み</p>}
       </td>}

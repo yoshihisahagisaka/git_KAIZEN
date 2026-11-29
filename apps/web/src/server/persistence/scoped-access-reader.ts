@@ -1,4 +1,4 @@
-import {normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
+import {normalizeCompany,normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
 import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSession} from '../../../../../packages/application/src/initial-import-contract.js';
 import type {Pool,PoolClient} from 'pg';
 import {z} from 'zod';
@@ -1246,7 +1246,7 @@ export class PgScopedAccessReader {
   });
  }
 
- async initialImportOrganizationCandidates(tenantId:string,actorId:string,serviceId:string,inputs:readonly {row:number;company:string;phone:string}[]):Promise<{rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]}|null>{
+ async initialImportOrganizationCandidates(tenantId:string,actorId:string,serviceId:string,inputs:readonly {row:number;company:string;phone:string}[]):Promise<{rows:{row:number;items:(MemberCandidate&{enrollRequired?:boolean})[];tooMany:boolean}[]}|null>{
   if(![tenantId,actorId,serviceId].every(id=>z.uuid().safeParse(id).success)||inputs.length>10)return null;
   const at=this.clock.now();
   if(!Number.isFinite(Date.parse(at)))return null;
@@ -1268,10 +1268,30 @@ export class PgScopedAccessReader {
      scope:{kind:'SERVICE'},objectKind:'REGISTRY',operation,
     },at))return null;
    }
-   const rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]=[];
+   // Own-receipt candidates require the same SERVICE SUPPORT CREATE boundary
+   // used by own intake. No customer directory expansion across operators.
+   const own=await this.scopedCanCreateService(db,tenantId,actorId,serviceId,at);
+   const affiliations=own?(await db.query<{id:string;name:string}>(`
+    select distinct o.id,o.name from factact.support_events e
+    join factact.service_recipients r on r.tenant_id=e.tenant_id and r.id=e.service_recipient_id
+      and r.service_id=e.service_id and r.recipient_type='PERSON'
+    join factact.people p on p.tenant_id=r.tenant_id and p.id=r.recipient_id
+    join factact.organizations o on o.tenant_id=p.tenant_id and o.id=p.organization_id and o.status='ACTIVE'
+    where e.tenant_id=$1 and e.created_by_operator_id=$2 and e.service_id=$3 and e.contract_profile_id=$4
+     and e.caller_input_snapshot->>'kind'='NEW' and e.caller_input_snapshot->>'organizationId'=''
+     and e.caller_input_snapshot->>'organizationName'=o.name
+     and not exists(select 1 from factact.service_recipients enrolled where enrolled.tenant_id=o.tenant_id
+       and enrolled.service_id=$3 and enrolled.recipient_type='ORGANIZATION' and enrolled.recipient_organization_id=o.id)
+    order by o.id limit 5001`,[tenantId,actorId,serviceId,context.rows[0]!.id])).rows:[];
+   const rows:{row:number;items:(MemberCandidate&{enrollRequired?:boolean})[];tooMany:boolean}[]=[];
    for(const input of inputs){
     const result=await this.organizationContactCandidates(db,serviceId,input.company,input.phone);
-    rows.push({row:input.row,...result});
+    const key=normalizeCompany(input.company);
+    const ownMatches=affiliations.length<=5000&&key?affiliations.filter(o=>normalizeCompany(o.name)===key).map(o=>({
+     organizationId:o.id,name:o.name,nameEvidence:'EXACT' as const,phoneMatch:false,enrollRequired:true,
+    })):[];
+    const combined=[...result.items,...ownMatches.filter(o=>!result.items.some(x=>x.organizationId===o.organizationId))];
+    rows.push({row:input.row,items:combined.slice(0,20),tooMany:result.tooMany||affiliations.length>5000||combined.length>20});
    }
    return {rows};
   },true);
