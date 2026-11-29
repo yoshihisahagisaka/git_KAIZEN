@@ -94,7 +94,12 @@ export class PgSupportRepository implements SupportRepository {
  insertCallerOrganization(id:string,name:string){return this.insert('organizations',{id,tenantId:this.tenant,name,status:'ACTIVE'});}
  callerNamesInOrganization(organizationId:string){return this.many<{displayName:string}>('select display_name from factact.people where tenant_id=$1 and organization_id=$2',[this.tenant,organizationId]);}
  insertCallerPerson(id:string,organizationId:string,name:string,email:string|null){return this.insert('people',{id,tenantId:this.tenant,organizationId,displayName:name,email,lifecycleStatus:'ACTIVE'});}
- async lockCallerKey(key:string){await this.db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[this.tenant+':caller:'+key]);}
+ async lockCallerKey(key:string){
+  // Same tenant lock and ordering as initial Organization import. Acquire it
+  // before the existing caller name lock and any duplicate lookup/INSERT.
+  if(key.startsWith('org:'))await this.db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',['factact:initial-org-import:'+this.tenant]);
+  await this.db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[this.tenant+':caller:'+key]);
+ }
  managementRows(){return this.many<import('../../../../../packages/application/src/support-ports.js').SupportManagementRow>(`select w.*,e.id as support_event_id,p.display_name as person_name,s.name as service_name,
   o.display_name as owner_name,o.status as owner_status
   from factact.work w
@@ -120,7 +125,8 @@ export class PgSupportRepository implements SupportRepository {
  records(id:string){return this.many<import('../../../../../packages/domain/src/support.js').SupportRecord>('select * from factact.support_work_records where work_id=$1 order by revision',[id]);}
  insertRecord(record:import('../../../../../packages/domain/src/support.js').SupportRecord){return this.insert('support_work_records',record);}
  core:PgJoinRepository;
- constructor(private db:PoolClient,private tenant:string){this.core=new PgJoinRepository(db,tenant);}
+ constructor(private db:PoolClient,private tenant:string,private readonly visibleOrganizationCheck?:(name:string)=>Promise<boolean>){this.core=new PgJoinRepository(db,tenant);}
+ async hasVisibleCallerOrganization(name:string){return this.visibleOrganizationCheck?this.visibleOrganizationCheck(name):false;}
  private async many<T>(sql:string,args:unknown[]=[]):Promise<T[]>{return (await this.db.query(sql,args)).rows.map(raw=>Object.fromEntries(Object.entries(raw).map(([k,v])=>[k.replace(/_([a-z])/g,(_,c:string)=>c.toUpperCase()),v instanceof Date?v.toISOString():v])) as T);}
  private async one<T>(sql:string,args:unknown[]=[]):Promise<T|null>{return (await this.many<T>(sql,args))[0]??null;}
  private async insert(table:string,data:object){const entries=Object.entries(data);await this.db.query(`insert into factact.${table} (${entries.map(([k])=>k.replace(/[A-Z]/g,c=>'_'+c.toLowerCase())).join(',')}) values (${entries.map((_,i)=>'$'+(i+1)).join(',')})`,entries.map(([,v])=>v));}

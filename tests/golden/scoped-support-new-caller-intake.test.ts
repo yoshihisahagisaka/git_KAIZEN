@@ -1,7 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {beforeAll,beforeEach,afterAll,describe,expect,it} from 'vitest';
 import {ids,testDatabase} from '../fixtures/database.js';
-import {PgSupportUnitOfWork} from '../../apps/web/src/server/persistence/support-repository.js';
+import {PgSupportRepository,PgSupportUnitOfWork} from '../../apps/web/src/server/persistence/support-repository.js';
+import {withTenant} from '../../apps/web/src/server/persistence/database.js';
 import {SupportCommands} from '../../packages/application/src/support-commands.js';
 import {PgScopedAccessReader} from '../../apps/web/src/server/persistence/scoped-access-reader.js';
 import type {Operator} from '../../packages/domain/src/operator.js';
@@ -298,5 +299,49 @@ describe('P0-A6 new Caller under an authorized existing Organization',()=>{
   expect((await db.admin.query('select count(*)::int n from factact.support_event_beneficiary_decisions')).rows).toEqual([{n:0}]);
   await expect(commands.recordScopedNewCallerInOrganization(scoped,{...payload,requestId:randomUUID()})).rejects.toMatchObject({code:'DUPLICATE_PERSON'});
   await expect(commands.recordScopedNewCallerInOrganization(scoped,{...payload,requestId:randomUUID(),caller:{...payload.caller,organizationId:randomUUID()}})).rejects.toMatchObject({status:404});
+ });
+});
+
+describe('initial import and reception cross-path duplicate guard',()=>{
+ it('redirects exact normalized visible enrolled company to explicit existing-company intake',async()=>{
+  await grant();await otherGrant('REGISTRY',['READ']);
+  await db.admin.query(`insert into factact.service_recipients(id,tenant_id,service_id,recipient_type,recipient_organization_id)
+   values($1,$2,$3,'ORGANIZATION',$4)`,[randomUUID(),ids.tenant,ids.service,ids.organization]);
+  const payload={...input(),caller:{...input().caller,organizationName:'株式会社Ｅｘａｍｐｌｅ'}};
+  await expect(commands.recordScopedNewCallerIntake(scoped,payload)).rejects.toMatchObject({code:'DUPLICATE_ORGANIZATION',status:409});
+  expect((await db.admin.query('select count(*)::int n from factact.organizations')).rows[0].n).toBe(1);
+  expect((await db.admin.query('select count(*)::int n from factact.support_events')).rows[0].n).toBe(0);
+  const accepted=await commands.recordScopedNewCallerInOrganization(scoped,{...payload,
+   caller:{kind:'NEW',organizationId:ids.organization,displayName:payload.caller.displayName,distinctPersonConfirmed:false}});
+  expect(accepted.eventId).toBeTruthy();
+  expect((await db.admin.query('select count(*)::int n from factact.organizations')).rows[0].n).toBe(1);
+  expect((await db.admin.query('select count(*)::int n from factact.support_event_beneficiary_decisions')).rows[0].n).toBe(0);
+ });
+ it('does not leak enrollment without directory READ or hidden non-recipient with READ',async()=>{
+  await grant();
+  await db.admin.query(`insert into factact.service_recipients(id,tenant_id,service_id,recipient_type,recipient_organization_id)
+   values($1,$2,$3,'ORGANIZATION',$4)`,[randomUUID(),ids.tenant,ids.service,ids.organization]);
+  const payload={...input(),caller:{...input().caller,organizationName:'Example株式会社'}};
+  expect((await commands.recordScopedNewCallerIntake(scoped,payload)).eventId).toBeTruthy();
+  await otherGrant('REGISTRY',['READ']);
+  const hidden=randomUUID();
+  await db.admin.query("insert into factact.organizations(id,tenant_id,name,status) values($1,$2,'非提供先ダミー株式会社','ACTIVE')",[hidden,ids.tenant]);
+  const hiddenPayload={...input(),caller:{...input().caller,organizationName:'非提供先ダミー株式会社'}};
+  expect((await commands.recordScopedNewCallerIntake(scoped,hiddenPayload)).eventId).toBeTruthy();
+  expect((await db.admin.query('select count(*)::int n from factact.organizations where name=$1',[hiddenPayload.caller.organizationName])).rows[0].n).toBe(2);
+ });
+ it('takes the same tenant advisory lock used by import before new affiliation creation',async()=>{
+  const check=await db.admin.connect();
+  try{
+   await check.query('begin');
+   await withTenant(db.runtime,ids.tenant,async client=>{
+    const repo=new PgSupportRepository(client,ids.tenant);
+    await repo.lockCallerKey('org:synthetic');
+    const result=await check.query<{ok:boolean}>('select pg_try_advisory_xact_lock(hashtextextended($1,0)) ok',['factact:initial-org-import:'+ids.tenant]);
+    expect(result.rows[0]?.ok).toBe(false);
+   });
+   const after=await check.query<{ok:boolean}>('select pg_try_advisory_xact_lock(hashtextextended($1,0)) ok',['factact:initial-org-import:'+ids.tenant]);
+   expect(after.rows[0]?.ok).toBe(true);
+  }finally{await check.query('rollback');check.release();}
  });
 });
