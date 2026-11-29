@@ -3,6 +3,7 @@ import {api,ApiError} from './api.js';
 import {planContactPointAddition,type ContactPointAddDraft,type ContactOwner} from '../../../../packages/application/src/contact-point-add-plan.js';
 import type {ContactManagementDirectory,ContactManagementTarget,ContactAddQueuePage,ContactAddQueueItem} from '../../../../packages/application/src/contact-point-add-contract.js';
 import type {ScopedRegistryPeoplePage} from '../server/persistence/scoped-access-reader.js';
+import {AffiliatedPersonManagement} from './affiliated-person-management.js';
 import {ScopedContactPoints} from './scoped-contact-points.js';
 
 const BASE='/api/scoped/registry/contact-management';
@@ -55,8 +56,8 @@ export function ContactManagement({csrf,disabled}:{csrf:string;disabled:boolean}
 function ContactTarget({csrf,target,disabled,onBusy}:{csrf:string;target:ContactManagementTarget;disabled:boolean;onBusy:(busy:boolean)=>void}){
  const [permissions,setPermissions]=useState<{canPropose:boolean;canReview:boolean}|null>(null);
  const [error,setError]=useState(''),[revision,setRevision]=useState(0);
- const [proposing,setProposing]=useState(false),[reviewing,setReviewing]=useState(false);
- useEffect(()=>{onBusy(proposing||reviewing);return()=>onBusy(false);},[proposing,reviewing,onBusy]);
+ const [proposing,setProposing]=useState(false),[reviewing,setReviewing]=useState(false),[personBusy,setPersonBusy]=useState(false);
+ useEffect(()=>{onBusy(proposing||reviewing||personBusy);return()=>onBusy(false);},[proposing,reviewing,personBusy,onBusy]);
  const query=new URLSearchParams({serviceId:target.serviceId,organizationId:target.organizationId});
  const queueUrl=BASE+'/queue?'+query;
  useEffect(()=>{
@@ -70,10 +71,11 @@ function ContactTarget({csrf,target,disabled,onBusy}:{csrf:string;target:Contact
   <h3>{target.organizationName}</h3><p>{target.serviceName}</p>
   {error&&<p role="alert">{error}</p>}
   {permissions&&<>
+   <AffiliatedPersonManagement csrf={csrf} target={target} permissions={permissions} disabled={disabled||proposing||reviewing} onBusy={setPersonBusy} onChanged={()=>setRevision(v=>v+1)}/>
    <ScopedContactPoints key={target.recipientId+':'+revision} serviceId={target.serviceId} organizationId={target.organizationId}/>
-   {permissions.canPropose&&<ContactAddForm csrf={csrf} target={target} disabled={disabled||reviewing} onBusy={setProposing} onSubmitted={()=>setRevision(v=>v+1)}/>}
-   {permissions.canPropose&&<ContactQueue csrf={csrf} url={queueUrl} mode="OWN" revision={revision} disabled={disabled||proposing||reviewing} onBusy={()=>{}} onCommitted={()=>{}}/>}
-   {permissions.canReview&&<ContactQueue csrf={csrf} url={queueUrl} mode="REVIEW" revision={revision} disabled={disabled||proposing} onBusy={setReviewing} onCommitted={()=>setRevision(v=>v+1)}/>}
+   {permissions.canPropose&&<ContactAddForm csrf={csrf} target={target} disabled={disabled||reviewing||personBusy} onBusy={setProposing} onSubmitted={()=>setRevision(v=>v+1)}/>}
+   {permissions.canPropose&&<ContactQueue csrf={csrf} url={queueUrl} mode="OWN" revision={revision} disabled={disabled||proposing||reviewing||personBusy} onBusy={()=>{}} onCommitted={()=>{}}/>}
+   {permissions.canReview&&<ContactQueue csrf={csrf} url={queueUrl} mode="REVIEW" revision={revision} disabled={disabled||proposing||personBusy} onBusy={setReviewing} onCommitted={()=>setRevision(v=>v+1)}/>}
   </>}
  </>;
 }
