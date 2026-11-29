@@ -240,7 +240,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
    {contextLocked&&!single&&<p>サービスを切り替えるには現在の対応を保存して閉じてください。</p>}
   </section>
   {service&&!service.canReceive&&<p>このサービスでは対応の閲覧が可能ですが、新規受付権限はありません。</p>}
-  {service?.canReceive&&!open&&!activeWork&&<WebReceiptList key={service.id+':'+queueVersion} serviceId={service.id} disabled={contextLocked} onSelect={item=>{
+  {service?.canReceive&&!open&&!activeWork&&<WebReceiptList key={'web-receipts:'+service.id+':'+queueVersion} serviceId={service.id} disabled={contextLocked} onSelect={item=>{
    setCti(null);
    setWebReceipt(item);
   }}/>}
@@ -261,13 +261,13 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
   {linkNotice&&<p role="status">{linkNotice}</p>}
   {linkError&&<p role="alert">{linkError}</p>}
   {webReceipt&&!open&&<section className="card" aria-label="選択したWeb受付"><h3>選択したWeb受付</h3><p>{webReceipt.company} / {webReceipt.department} / {webReceipt.name}</p><p>{webReceipt.email} / {webReceipt.phone}</p><p>{webReceipt.description}</p><p>受付ID：{webReceipt.id}</p>{activeWork?<button type="button" disabled={linkBusy} onClick={()=>void linkSelected()}>選択中の対応へ関連登録</button>:<button type="button" className="secondary" disabled={linkBusy} onClick={()=>setWebReceipt(null)}>Web受付の選択を解除</button>}</section>}
-  {service?.canReceive&&onSelectWork&&<MemberReceptionLookup key={service.id+':'+(webReceipt?.id??'manual')+':'+ctiVersion}
+  {service?.canReceive&&onSelectWork&&<MemberReceptionLookup key={'member-lookup:'+service.id+':'+(webReceipt?.id??'manual')+':'+ctiVersion}
    {...(webReceipt
     ?{initialQuery:{company:webReceipt.company,phone:webReceipt.phone}}
     :cti?.kind==='NUMBER'
      ?{initialQuery:{company:'',phone:cti.phone}}
      :{})} csrf={csrf} serviceId={service.id} hidden={open||!!activeWork} returnRevision={returnRevision} disabled={contextLocked} onSelectWork={onSelectWork} onNew={(organization,company)=>{setInitial(organization?{organization}:{company});setFormVersion(n=>n+1);setOpen(true);}}/>}
-  {service?.canReceive&&<ScopedSupportIntake key={service.id+':'+formVersion} csrf={csrf} serviceId={service.id}
+  {service?.canReceive&&<ScopedSupportIntake key={'support-intake:'+service.id+':'+formVersion} csrf={csrf} serviceId={service.id}
    {...(webReceipt?{initialWebReceipt:webReceipt}:{})}
    onWebReceiptRegistered={()=>{
     setWebReceipt(null);setQueueVersion(n=>n+1);

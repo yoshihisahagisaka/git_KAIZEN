@@ -797,7 +797,11 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  await lookup.getByRole('button',{name:/株式会社ダミーA.*電話番号一致/}).click();
  await expect(lookup.getByText('閲覧できる直近の対応はありません。')).toBeVisible();
  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline.rows);
+ await expect(page.locator('section[aria-label="Web問い合わせ受付"]')).toHaveCount(1);
+ await expect(page.locator('section[aria-label="問い合わせ受付"]')).toHaveCount(1);
  await lookup.getByRole('button',{name:'新規対応',exact:true}).click();
+ await expect(page.locator('section[aria-label="Web問い合わせ受付"]')).toHaveCount(0);
+ await expect(page.locator('section[aria-label="問い合わせ受付"]')).toHaveCount(1);
  const intake=page.getByRole('region',{name:'問い合わせ受付'});
  const existing=intake.getByRole('region',{name:'登録済み問い合わせ者の受付'});
  await expect(existing.getByLabel('所属・企業')).toHaveValue(org.id);
@@ -812,6 +816,9 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  await target.getByLabel('上記の企業が今回の支援対象であると確認しました（会員資格の確認ではありません）').check();
  await target.getByRole('button',{name:'支援対象の確認を記録'}).click();
  await expect(target.getByText(/支援対象企業の確認記録を保存しました/)).toBeVisible();
+ await intake.getByRole('button',{name:'受付画面を閉じる',exact:true}).click();
+ await expect(page.locator('section[aria-label="Web問い合わせ受付"]')).toHaveCount(1);
+ await expect(page.locator('section[aria-label="問い合わせ受付"]')).toHaveCount(1);
  const received=(await db.admin.query<{id:string}>('select id from factact.support_events where created_by_operator_id=$1',[scopedActor])).rows;
  expect(received).toHaveLength(1);
  const receivedId=received[0]!.id;
@@ -829,7 +836,23 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
   const webPage=await webContext.newPage();
   await webPage.goto(origin);
   const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
-  await expect(web).toHaveCount(1);
+  try{await expect(web).toHaveCount(1);}catch(error){
+   // Structural diagnostics only; no caller data, cookies, or raw source text.
+   const structure=await webPage.evaluate(()=>{
+    const ancestry=(node:Element)=>{const path:string[]=[];let current:Element|null=node;
+     while(current&&path.length<10){path.push(current.tagName+'#'+current.id+'.'+Array.from(current.classList).join('.')+
+      (current.hasAttribute('aria-label')?'[aria-label]':''));current=current.parentElement;}return path;};
+    return {rootCount:document.querySelectorAll('#root').length,
+     supportCount:document.querySelectorAll('.scoped-support-layout').length,
+     receiptSections:Array.from(document.querySelectorAll('section[aria-label="Web問い合わせ受付"]')).slice(0,20)
+      .map(el=>({ancestry:ancestry(el),buttonCount:el.querySelectorAll('button').length,
+       disabledButtons:el.querySelectorAll('button:disabled').length,
+       visible:el.getClientRects().length>0})),
+     scriptPaths:Array.from(document.querySelectorAll('script[src]')).map(el=>new URL((el as HTMLScriptElement).src).pathname)};
+   });
+   console.error('A4_WEB_RECEIPT_DOM_STRUCTURE='+JSON.stringify(structure));
+   throw error;
+  }
   const receiptRow=web.locator('li').filter({hasText:'A4 Web合成相談'});
   await expect(receiptRow).toHaveCount(1);
   const matchButton=receiptRow.getByRole('button',{name:'顧客照合へ',exact:true});
