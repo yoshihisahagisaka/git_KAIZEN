@@ -99,3 +99,69 @@ describe('initial import page batch and review UI HTTP boundary',()=>{
   await confirm(change).expect(404);
  });
 });
+
+const batchConfirm=(ids:string[],token=rToken,summary='合成資料を独立一括確認',path=base)=>
+ post(path+'/confirm-batch',token,{changeIds:ids,attestation:'REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1',summary});
+const returnChange=(id:string,token=rToken,reason='資料の内容を再確認')=>
+ post('/api/scoped/initial-import/changes/'+id+'/return',token,{reason});
+async function proposeNames(...names:string[]):Promise<string[]>{
+ const result=await post(base+'/proposals',pToken,batch(names.map((name,i)=>row(i+2,name)))).expect(202);
+ return result.body.data.rows.map((r:{changeId:string})=>r.changeId);
+}
+describe('A3c bounded batch confirmation and return',()=>{
+ it('commits explicitly selected rows only, exact replay is idempotent, and preserves original source',async()=>{
+  const changes=await proposeNames('株式会社ダミー選択A','株式会社ダミー選択B','株式会社ダミー保留C');
+  const selected=[changes[1]!,changes[0]!];
+  await batchConfirm(selected,pToken).expect(404);
+  await batchConfirm(selected,oToken).expect(404);
+  await batchConfirm([selected[0]!,selected[0]!]).expect(400);
+  await batchConfirm(selected,rToken,'合成資料を独立一括確認','/api/scoped/initial-import/services/'+randomUUID()).expect(404);
+  await post(base+'/confirm-batch',rToken,{changeIds:selected,attestation:'REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1',summary:'確認'},'invalid').expect(403);
+  const committed=await batchConfirm(selected).expect(200);
+  expect(committed.body.data).toEqual({changeIds:selected,status:'COMMITTED'});
+  await batchConfirm(selected).expect(200);
+  await batchConfirm(selected,rToken,'異なる理由').expect(409);
+  const own=(await get(base+'/queue?mode=OWN',pToken).expect(200)).body.data.items as {changeId:string;status:string}[];
+  expect(own.filter(x=>x.status==='COMMITTED')).toHaveLength(2);
+  expect(own.find(x=>x.changeId===changes[2])).toMatchObject({status:'PROPOSED'});
+  expect((await db.admin.query("select count(*)::int n from factact.audit_events where event_type='INITIAL_IMPORT_COMMITTED'")).rows[0].n).toBe(2);
+  expect((await db.admin.query('select count(*)::int n from factact.initial_organization_import_requests')).rows[0].n).toBe(3);
+ });
+ it('rolls back all new effects when any selected row has become a duplicate',async()=>{
+  const changes=await proposeNames('株式会社ダミー原子A','株式会社ダミー原子B');
+  await db.admin.query("insert into factact.organizations(id,tenant_id,name,status) values($1,$2,'ダミー原子B株式会社','ACTIVE')",[randomUUID(),ids.tenant]);
+  await batchConfirm(changes).expect(409);
+  const own=(await get(base+'/queue?mode=OWN',pToken).expect(200)).body.data.items as {status:string}[];
+  expect(own.every(x=>x.status==='PROPOSED')).toBe(true);
+  expect((await db.admin.query("select count(*)::int n from factact.organizations where name='株式会社ダミー原子A'")).rows[0].n).toBe(0);
+  expect((await db.admin.query("select count(*)::int n from factact.audit_events where event_type in ('INITIAL_IMPORT_VERIFIED','INITIAL_IMPORT_COMMITTED')")).rows[0].n).toBe(0);
+ });
+ it('returns a proposal once without Registry writes, and exposes reason only in authorized history',async()=>{
+  const [change]=await proposeNames('株式会社ダミー差戻');
+  await returnChange(change!,pToken).expect(404);
+  await returnChange(change!,oToken).expect(404);
+  await returnChange(change!,rToken,' ').expect(400);
+  const response=await returnChange(change!).expect(200);
+  expect(response.body.data).toEqual({changeId:change,status:'REJECTED'});
+  await returnChange(change!).expect(200);
+  await returnChange(change!,rToken,'変更した理由').expect(409);
+  await confirm(change!).expect(404);
+  expect((await get(base+'/queue?mode=REVIEW',rToken).expect(200)).body.data.items).toEqual([]);
+  const own=(await get(base+'/queue?mode=OWN',pToken).expect(200)).body.data.items;
+  expect(own).toMatchObject([{changeId:change,status:'REJECTED',rejectionReason:'資料の内容を再確認'}]);
+  expect((await db.admin.query("select count(*)::int n from factact.organizations where name='株式会社ダミー差戻'")).rows[0].n).toBe(0);
+  expect((await db.admin.query("select count(*)::int n from factact.audit_events where event_type='INITIAL_IMPORT_RETURNED'")).rows[0].n).toBe(1);
+ });
+ it('denies stale batch and return after proposer grant revocation',async()=>{
+  const changes=await proposeNames('株式会社ダミー失効A','株式会社ダミー失効B');
+  await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic' where id=$1`,[proposerGrant,ids.operator]);
+  await batchConfirm(changes).expect(404);
+  await returnChange(changes[0]!).expect(404);
+  expect((await db.admin.query("select count(*)::int n from factact.changes where id=any($1::uuid[]) and status='PROPOSED'",[changes])).rows[0].n).toBe(2);
+ });
+ it('rejects return of already committed change',async()=>{
+  const [change]=await proposeNames('株式会社ダミー確定済');
+  await confirm(change!).expect(200);
+  await returnChange(change!).expect(409);
+ });
+});
