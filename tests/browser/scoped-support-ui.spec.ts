@@ -829,7 +829,23 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
   const webPage=await webContext.newPage();
   await webPage.goto(origin);
   const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
-  await expect(web).toHaveCount(1);
+  try{await expect(web).toHaveCount(1);}catch(error){
+   // Structural diagnostics only; no caller data, cookies, or raw source text.
+   const structure=await webPage.evaluate(()=>{
+    const ancestry=(node:Element)=>{const path:string[]=[];let current:Element|null=node;
+     while(current&&path.length<10){path.push(current.tagName+'#'+current.id+'.'+Array.from(current.classList).join('.')+
+      (current.hasAttribute('aria-label')?'[aria-label]':''));current=current.parentElement;}return path;};
+    return {rootCount:document.querySelectorAll('#root').length,
+     supportCount:document.querySelectorAll('.scoped-support-layout').length,
+     receiptSections:Array.from(document.querySelectorAll('section[aria-label="Web問い合わせ受付"]')).slice(0,20)
+      .map(el=>({ancestry:ancestry(el),buttonCount:el.querySelectorAll('button').length,
+       disabledButtons:el.querySelectorAll('button:disabled').length,
+       visible:el.getClientRects().length>0})),
+     scriptPaths:Array.from(document.querySelectorAll('script[src]')).map(el=>new URL((el as HTMLScriptElement).src).pathname)};
+   });
+   console.error('A4_WEB_RECEIPT_DOM_STRUCTURE='+JSON.stringify(structure));
+   throw error;
+  }
   const receiptRow=web.locator('li').filter({hasText:'A4 Web合成相談'});
   await expect(receiptRow).toHaveCount(1);
   const matchButton=receiptRow.getByRole('button',{name:'顧客照合へ',exact:true});
