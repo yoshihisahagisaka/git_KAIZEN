@@ -683,3 +683,41 @@ test('scoped approved operator can close and reopen the same Work from the detai
  expect((await db.admin.query('select status from factact.work where id=$1',[workA])).rows).toEqual([{status:'IN_PROGRESS'}]);
  expect((await db.admin.query('select count(*)::int n from factact.support_work_close_decisions where work_id=$1',[workA])).rows).toEqual([{n:1}]);
 });
+
+test('initial import select all applies only to the current review page, supports mixed state and clears on navigation',async({page})=>{
+ // UI-only synthetic queue: live Authority and writes are covered separately
+ // by initial-organization-import-http.test.ts.
+ const first=[randomUUID(),randomUUID()],second=[randomUUID()];
+ const item=(id:string,index:number)=>({changeId:id,status:'PROPOSED',sourceLabel:'synthetic.csv',
+  row:index+2,name:'ダミー企業 '+index,phone:null,decision:'NEW',existingName:null,rejectionReason:null,
+  addPhone:false,enrollNew:true,reason:'合成資料',createdAt:'2026-11-29T00:00:00Z',organizationId:null});
+ await page.route('**/api/scoped/support-service-contexts?*',route=>route.fulfill({json:{ok:true,data:{
+  items:[{id:ids.service,name:'合成サービス',canReceive:false}],nextCursor:null}}}));
+ await page.route('**/api/scoped/initial-import/services/*/queue?*',route=>{
+  const q=new URL(route.request().url()).searchParams;
+  const more=q.has('cursor');
+  const list=q.get('mode')==='REVIEW'?(more?second:first):[];
+  return route.fulfill({json:{ok:true,data:{canPropose:false,canReview:true,
+   items:list.map(item),nextCursor:q.get('mode')==='REVIEW'&&!more?first[1]:null}}});
+ });
+ await login(page);
+ const queue=page.getByRole('region',{name:'初期情報の確認待ち'});
+ await queue.getByRole('button',{name:'確認する',exact:true}).click();
+ const all=queue.getByRole('checkbox',{name:'すべて選択（表示中の確認待ち）'});
+ const rows=queue.getByRole('checkbox',{name:'内容を確認して一括確定の対象にする'});
+ await expect(rows).toHaveCount(2);
+ await expect(all).not.toBeChecked();
+ await all.check();
+ await expect(rows.nth(0)).toBeChecked();await expect(rows.nth(1)).toBeChecked();
+ await expect(queue.getByRole('button',{name:'選択した 2 件を一括確定'})).toBeDisabled();
+ await rows.nth(0).uncheck();
+ await expect(all).not.toBeChecked();
+ expect(await all.evaluate(el=>(el as HTMLInputElement).indeterminate)).toBe(true);
+ await all.check();
+ await all.uncheck();
+ await expect(rows.nth(0)).not.toBeChecked();await expect(rows.nth(1)).not.toBeChecked();
+ await all.check();
+ await queue.getByRole('button',{name:'次へ',exact:true}).click();
+ await expect(rows).toHaveCount(1);
+ await expect(all).not.toBeChecked();await expect(rows.first()).not.toBeChecked();
+});

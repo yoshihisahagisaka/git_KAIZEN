@@ -54,6 +54,10 @@ export function InitialImportQueue({csrf,base,mode,revision}:{csrf:string;base:s
   }catch{if(live.current)setError('差し戻し結果を確認できません。同じ理由で再送するか一覧を更新してください。');}
   finally{inFlight.current=false;if(live.current)setBusy(false);}
  }
+ const selectableIds=mode==='REVIEW'&&page?.canReview?page.items.filter(item=>item.status==='PROPOSED').map(item=>item.changeId):[];
+ const selectedCount=selectableIds.filter(id=>selected.includes(id)).length;
+ const allSelected=selectableIds.length>0&&selectedCount===selectableIds.length;
+ const partlySelected=selectedCount>0&&!allSelected;
  const title=mode==='OWN'?'初期情報の申請履歴':'初期情報の確認待ち';
  return <section aria-label={title} className="registry-review">
   <h3>{title}</h3><button type="button" className="secondary" disabled={busy} onClick={()=>{setOpen(!open);setCursor(null);setNotice('');setError('');}}>{open?'閉じる':'確認する'}</button>
@@ -62,13 +66,16 @@ export function InitialImportQueue({csrf,base,mode,revision}:{csrf:string;base:s
    {busy&&<p role="status">確認しています…</p>}{error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
    {page&&!page.items.length&&<p>該当する記録はありません。</p>}
    {mode==='REVIEW'&&page?.canReview&&!!page.items.length&&<form onSubmit={e=>{e.preventDefault();void confirmBatch();}}>
+    <label><input type="checkbox" checked={allSelected} disabled={busy||!selectableIds.length}
+     ref={node=>{if(node)node.indeterminate=partlySelected;}}
+     onChange={e=>setSelected(e.target.checked?[...selectableIds]:[])}/>すべて選択（表示中の確認待ち）</label>
     <p>内容を確認した行だけを選択してください。選択中 {selected.length} 件。最大20件、競合時は全件取り消し。</p>
     <label>選択した全件の採用・提供先確認の根拠<textarea maxLength={1000} disabled={busy} value={batchSummary} onChange={e=>setBatchSummary(e.target.value)}/></label>
     <button disabled={busy||!selected.length||!batchSummary.trim()}>選択した {selected.length} 件を一括確定</button>
    </form>}
    {page?.items.map(item=><article key={item.changeId} className="card">
     <h4>{item.name} — {statuses[item.status]}</h4>
-    {mode==='REVIEW'&&page.canReview&&<label><input type="checkbox" disabled={busy} checked={selected.includes(item.changeId)}
+    {mode==='REVIEW'&&page.canReview&&item.status==='PROPOSED'&&<label><input type="checkbox" disabled={busy} checked={selected.includes(item.changeId)}
      onChange={e=>setSelected(old=>e.target.checked?[...new Set([...old,item.changeId])]:old.filter(id=>id!==item.changeId))}/>内容を確認して一括確定の対象にする</label>}
     {item.rejectionReason&&<p>差し戻し理由：{item.rejectionReason}</p>}
     <p>資料：{item.sourceLabel} / {item.row} 行</p><p>電話番号：{item.phone??'未入力'}（{item.addPhone?'未確認情報として追加':'追加しない'}）</p>

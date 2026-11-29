@@ -5,3 +5,5 @@ Base PR #181 184d2ec142c14d932f50d8a2eddd4546c6b30095; CI #769 PASS. Draft.
 - No new tables; 63 migrations / 53 FORCE RLS. No raw file storage, new grants, employee registration or production change.
 - Cross-path duplicate issue remains: existing scoped intake intentionally registers unverified caller affiliation without treating it as an enrolled Organization Recipient. Global normalized-name uniqueness or automatically reusing a hidden non-recipient would break existing authority/identity semantics. Do not apply those shortcuts. Next design must preserve unlisted/unknown callers and resolve explicitly authorized enrollment of existing non-recipient Organization, plus concurrency protection across paths. Import-vs-import remains serialized.
 - Browser acceptance, actual source mapping, dedicated independent SQL security review and hosted gate remain. SECURITY_NO_GO retained.
+
+- Product Owner requested select-all checkbox: current visible authorized PROPOSED rows only (max 20), no default selection; supports deselect all, individual exceptions and mixed state. Reset on page change/refresh; no automatic commit. Synthetic browser regression added.
