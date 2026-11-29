@@ -1158,6 +1158,11 @@ export class PgScopedAccessReader {
       objectKind,operation,
     },at))return empty;
    }
+   return this.organizationContactCandidates(db,serviceId,company,phone);
+  },true);
+ }
+
+ private async organizationContactCandidates(db:PoolClient,serviceId:string,company:string,phone:string):Promise<{items:MemberCandidate[];tooMany:boolean}>{
    const normalized=normalizePhone(phone);
    const {rows}=await db.query<{id:string;name:string;phone_match:boolean}>(`
      select distinct o.id,o.name,exists(
@@ -1177,6 +1182,39 @@ export class PgScopedAccessReader {
    if(rows.length>5000)return {items:[],tooMany:true};
    const ranked=rankMemberCandidates({company,phone},rows.map(row=>({organizationId:row.id,name:row.name,phones:row.phone_match&&normalized?[normalized]:[]})),21);
    return {items:ranked.slice(0,20),tooMany:ranked.length>20};
+ }
+
+ /** Read-only initial import lookup. No fallback to internal reads, no implicit
+  * enrollment or grant. CREATE is a conservative preview eligibility gate,
+  * not an approval to execute a registry write. */
+ async initialImportOrganizationCandidates(tenantId:string,actorId:string,serviceId:string,inputs:readonly {row:number;company:string;phone:string}[]):Promise<{rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]}|null>{
+  if(![tenantId,actorId,serviceId].every(id=>z.uuid().safeParse(id).success)||inputs.length>10)return null;
+  const at=this.clock.now();
+  if(!Number.isFinite(Date.parse(at)))return null;
+  return withTenant(this.pool,tenantId,async db=>{
+   const context=await db.query<{id:string}>(`
+    select c.id from factact.services s
+    join factact.tenants t on t.id=s.tenant_id and t.status='ACTIVE'
+    join factact.operators a on a.tenant_id=s.tenant_id
+      and a.id=$1 and a.status='ACTIVE' and a.read_authority_mode='SCOPED'
+    join factact.contract_profiles c on c.tenant_id=s.tenant_id
+      and c.service_id=s.id and c.status='ACTIVE'
+      and c.effective_from<=$3::timestamptz
+      and (c.effective_to is null or c.effective_to>$3::timestamptz)
+    where s.id=$2 and s.status='ACTIVE'`,[actorId,serviceId,at]);
+   if(context.rows.length!==1)return null;
+   for(const operation of ['READ','CREATE'] as const){
+    if(!await this.authorizedInTransaction(db,actorId,{
+     tenantId,serviceId,contractProfileId:context.rows[0]!.id,
+     scope:{kind:'SERVICE'},objectKind:'REGISTRY',operation,
+    },at))return null;
+   }
+   const rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]=[];
+   for(const input of inputs){
+    const result=await this.organizationContactCandidates(db,serviceId,input.company,input.phone);
+    rows.push({row:input.row,...result});
+   }
+   return {rows};
   },true);
  }
 

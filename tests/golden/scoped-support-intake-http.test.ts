@@ -490,3 +490,33 @@ describe('Web receipt original and correction',()=>{
   await change(a.workId,payload).expect(404);
  });
 });
+
+describe('initial import organization lookup is read-only and independently authorized',()=>{
+ it('denies unauthenticated, CSRF, missing grant, foreign service, and revoked grant; returns only enrolled candidates',async()=>{
+  const root='/api/scoped/initial-import/services/'+ids.service;
+  const lookup=(body:object,csrf='csrf',path=root)=>request(app).post(path+'/organization-candidates')
+   .set('Cookie',cookie).set('Origin',config.origin).set('x-csrf-token',csrf).send(body);
+  const input={rows:[{row:2,company:'合成テスト企業',phone:'03-0000-0000'}]};
+  await request(app).get(root+'/eligibility').expect(401);
+  await lookup(input,'wrong').expect(403);
+  await lookup(input).expect(404);
+  const grantId=randomUUID();
+  await db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE','REGISTRY',array['READ','CREATE'],$6,$7)`,
+   [grantId,ids.tenant,tenantActor,ids.service,ids.contract,'2026-11-01T00:00:00Z',ids.operator]);
+  await db.admin.query("update factact.organizations set name='合成テスト企業' where id=$1",[ids.organization]);
+  await db.admin.query(`insert into factact.service_recipients(id,tenant_id,service_id,recipient_type,recipient_organization_id)
+   values($1,$2,$3,'ORGANIZATION',$4)`,[randomUUID(),ids.tenant,ids.service,ids.organization]);
+  await request(app).get(root+'/eligibility').set('Cookie',cookie).expect(200);
+  await lookup({...input,actorId:tenantActor}).expect(400);
+  await lookup({rows:[...input.rows,...input.rows]}).expect(400);
+  await lookup(input,'csrf','/api/scoped/initial-import/services/'+randomUUID()).expect(404);
+  const response=await lookup(input).expect(200);
+  expect(response.body.data.rows).toEqual([{row:2,items:[{organizationId:ids.organization,name:'合成テスト企業',nameEvidence:'EXACT',phoneMatch:false}],tooMany:false}]);
+  expect((await db.admin.query('select count(*)::int n from factact.support_events')).rows[0].n).toBe(0);
+  await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),
+   revoked_by_operator_id=$2,revocation_reason='停止' where id=$1`,[grantId,ids.operator]);
+  await lookup(input).expect(404);
+ });
+});
