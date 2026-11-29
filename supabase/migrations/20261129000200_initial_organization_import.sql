@@ -231,6 +231,11 @@ begin
  end if;
  if st is distinct from 'PROPOSED' then raise exception 'initial import unavailable' using errcode='42501';end if;
  at:=clock_timestamp();
+ -- Source adoption is not factual verification of a phone/identity.
+ update factact.changes set status='VERIFIED',verification_summary=btrim(p_summary),verified_by_operator_id=a,verified_at=at
+  where tenant_id=t and id=p_change;
+ insert into factact.audit_events(id,tenant_id,aggregate_type,aggregate_id,event_type,actor_operator_id,metadata_json)
+ values(gen_random_uuid(),t,'INITIAL_IMPORT_CHANGE',p_change,'INITIAL_IMPORT_VERIFIED',a,jsonb_build_object('requestId',src.id));
  if src.decision='NEW' then
   if exists(select 1 from factact.organizations o where o.tenant_id=t and factact_private.initial_import_name_key(o.name)=factact_private.initial_import_name_key(src.source_name)) then
    raise exception 'initial import requires duplicate review' using errcode='40001';end if;
@@ -249,11 +254,6 @@ begin
    values(gen_random_uuid(),t,src.target_organization_id,src.source_phone,src.normalized_phone,'initial-import:'||src.id::text,src.created_at,'UNVERIFIED')
    on conflict(tenant_id,organization_id,normalized_phone) where organization_id is not null do nothing;
  end if;
- -- Source adoption is not factual verification of a phone/identity.
- update factact.changes set status='VERIFIED',verification_summary=btrim(p_summary),verified_by_operator_id=a,verified_at=at
-  where tenant_id=t and id=p_change;
- insert into factact.audit_events(id,tenant_id,aggregate_type,aggregate_id,event_type,actor_operator_id,metadata_json)
- values(gen_random_uuid(),t,'INITIAL_IMPORT_CHANGE',p_change,'INITIAL_IMPORT_VERIFIED',a,jsonb_build_object('requestId',src.id));
  if not factact_private.initial_import_authorized(t,a,src.service_id,src.contract_profile_id,array['READ','REVIEW','APPROVE'])
   or not factact_private.initial_import_authorized(t,src.actor_operator_id,src.service_id,src.contract_profile_id,array['READ','CREATE'])
   or not exists(select 1 from factact_private.read_session(p_session) s where s.tenant_id=t and s.operator_id=a)
