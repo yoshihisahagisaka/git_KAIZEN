@@ -1,4 +1,4 @@
-# SONIX customer import — Fit/Gap and first preview slice
+# FACTACT initial information import — Fit/Gap and first preview slice
 
 Status: draft implementation, no registry write or production activation. Base PR #176, commit 8ac424c978145f8c127caa0fffd10a4fc26e718c.
 
@@ -9,7 +9,7 @@ Status: draft implementation, no registry write or production activation. Base P
 - No customer-specific master, generic import engine, automatic contract/grant creation or new Core Object.
 
 ## Slice A1
-Pure application preview for a standardized UTF-8 CSV (optional BOM), exact headers 企業名,電話番号. Company required; phone optional; no person import in this slice. Actual supplied column layout/encoding and roster size are UNKNOWN; map to this template after reviewing a representative sanitized file. No real customer data in Git or tests.
+Pure application preview for a standardized UTF-8 CSV (optional BOM), exact headers 企業名,電話番号. Company required; phone optional; Organization profile. Person profile uses 氏名,メールアドレス,電話番号; name required, email and phone optional. Both profiles share CSV parser, limits and row-reference helpers. Actual SONIX supplied column layout/encoding and roster size are UNKNOWN; no source file has been received. Synthetic fixtures are the only acceptance inputs until the actual format is available. No real customer data in Git or tests.
 - Bounded 2 MiB / 5000 source records, strict CSV quoting, row validation (logical record number), name/phone hints use existing domain functions. Duplicate name and shared phone hints are separate and never determine identity. Up to 20 related source row references per hint; not an exhaustive duplicate report.
 - No source data in error messages, no logging, persistence, network, grant or verification. A successful parse is not an authorization or permission to commit; valid rows alongside invalid rows are for review only.
 
@@ -21,4 +21,4 @@ Pure application preview for a standardized UTF-8 CSV (optional BOM), exact head
 5. Browser acceptance with synthetic source, duplicate names/shared phones, unknown phone, malformed file, replay, revocation, cross-tenant/service, and correction. Verify existing CTI and web intake still consume the same roster. Confirm actual customer roster size before release (existing 5000 recipient search limit).
 6. Security NO-GO from PR #175/#176 unchanged. No production data, database migration, deployment, risk acceptance or merge.
 
-Decisions for this slice: CSV as minimal interchange, company and optional phone only; final SONIX source mapping and enrollment/authority write contract remain unconfirmed. This is a preview library, not a usable import screen or completed import feature.
+Decisions for this slice: Product Owner confirmed common initial import for organizations (SONIX) and persons (future general customers), using synthetic files. CSV as minimal interchange; exact column layout is provisional. Person target Organization is selected outside the file and resolved under current Authority. Person lifecycle, employee affiliation, service enrollment and identity grants must be independent decisions, never inferred from imported email/name. Existing people requires lifecycle_status; do not default to ACTIVE from file presence. No department or employee number persistence invented; extension and internal numbers are not supported by existing Contact Point normalization. Separate typed profiles, not a universal importer; share parsing, bounds, review UI and audit mechanics, retain entity-specific identity/authority/write policies. Final SONIX source mapping and enrollment/authority write contract remain unconfirmed. This is a preview library, not a usable import screen or completed import feature.
