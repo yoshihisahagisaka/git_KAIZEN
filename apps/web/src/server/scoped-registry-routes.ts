@@ -2,10 +2,12 @@ import {Router} from 'express';
 import {z} from 'zod';
 import type {Operator} from '../../../../packages/domain/src/operator.js';
 import {DomainError,found} from '../../../../packages/domain/src/join.js';
-import type {ScopedRegistryDeviceCursor,ScopedRegistryDevicePage,ScopedRegistryPeopleCursor,ScopedRegistryPeoplePage} from './persistence/scoped-access-reader.js';
+import type {ScopedContactPointPage,ScopedRegistryDeviceCursor,ScopedRegistryDevicePage,ScopedRegistryPeopleCursor,ScopedRegistryPeoplePage} from './persistence/scoped-access-reader.js';
 import type {RegistryEditCommands} from '../../../../packages/application/src/registry-edit-commands.js';
 
 export interface ScopedRegistryReader {
+ registryContactPoints?(tenantId:string,actorId:string,serviceId:string,organizationId:string,
+  limit:number,cursor:string|null):Promise<ScopedContactPointPage|null>;
  registryPeople(tenantId:string,actorId:string,serviceId:string,organizationId:string,
   limit:number,cursor:ScopedRegistryPeopleCursor|null):Promise<ScopedRegistryPeoplePage|null>;
  registryDevices(tenantId:string,actorId:string,serviceId:string,organizationId:string,
@@ -16,6 +18,15 @@ export interface ScopedRegistryReader {
  * tenant-wide fallback. A Service and target Organization are both explicit. */
 export function scopedRegistryRoutes(reader:ScopedRegistryReader,commands?:RegistryEditCommands){
  const router=Router();
+ if(reader.registryContactPoints){
+  const query=z.strictObject({serviceId:z.uuid(),limit:z.coerce.number().int().min(1).max(50).default(20),cursor:z.uuid().optional()});
+  router.get('/scoped/registry/organizations/:organizationId/contact-points',async(req,res)=>{
+   const organizationId=z.uuid().parse(req.params.organizationId),input=query.parse(req.query);
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   const result=found(await reader.registryContactPoints!(actor.tenantId,actor.id,input.serviceId,organizationId,input.limit,input.cursor??null));
+   res.json({ok:true,data:result});
+  });
+ }
  const queryInput=z.strictObject({serviceId:z.uuid(),limit:z.coerce.number().int().min(1).max(50).default(20),
   cursor:z.string().max(500).optional()});
  const cursorInput=z.strictObject({displayName:z.string().min(1).max(200),personId:z.uuid()});

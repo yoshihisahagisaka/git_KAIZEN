@@ -204,3 +204,75 @@ describe('SCOPED Registry display-name HTTP proposal',()=>{
   await devices(ids.organization).expect(404);
  });
 });
+
+describe('scoped Contact Point directory',()=>{
+ const contacts=(organizationId:string,query='')=>request(app).get('/api/scoped/registry/organizations/'+organizationId+'/contact-points?serviceId='+ids.service+query).set('Cookie',cookie);
+ it('projects only authorized company and active person contacts, without raw source locators',async()=>{
+  const activePerson=randomUUID();
+  await db.admin.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,'合成担当者','ACTIVE')",[activePerson,ids.tenant,ids.organization]);
+  await db.admin.query(`insert into factact.contact_points(id,tenant_id,organization_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state,verified_at)
+   values($1,$2,$3,null,'03-0000-0000','0300000000','initial-import:private-source',now(),'UNVERIFIED',null),
+   ($4,$2,null,$5,'03-0000-0001','0300000001','synthetic verified source',now(),'VERIFIED',now()),
+   ($6,$2,null,$7,'03-0000-0002','0300000002','inactive source',now(),'UNVERIFIED',null),
+   ($8,$2,$9,null,'03-0000-0003','0300000003','hidden source',now(),'UNVERIFIED',null)`,
+   [randomUUID(),ids.tenant,ids.organization,randomUUID(),activePerson,randomUUID(),ids.person,randomUUID(),companyB]);
+  await contacts(ids.organization).expect(404);
+  const granted=await grant(['READ']);
+  const result=(await contacts(ids.organization).expect(200)).body.data;
+  expect(result.items).toHaveLength(2);
+  expect(result.items).toEqual(expect.arrayContaining([
+   expect.objectContaining({ownerType:'ORGANIZATION',phone:'03-0000-0000',verificationState:'UNVERIFIED',verifiedAt:null,sourceKind:'INITIAL_IMPORT'}),
+   expect.objectContaining({ownerType:'PERSON',personId:activePerson,personName:'合成担当者',phone:'03-0000-0001',verificationState:'VERIFIED',sourceKind:'OTHER'}),
+  ]));
+  expect(JSON.stringify(result)).not.toMatch(/private-source|hidden source|03-0000-0002|03-0000-0003/);
+  const first=(await contacts(ids.organization,'&limit=1').expect(200)).body.data;
+  const second=(await contacts(ids.organization,'&limit=1&cursor='+first.nextCursor).expect(200)).body.data;
+  expect(first.items[0].contactId).not.toBe(second.items[0].contactId);expect(second.nextCursor).toBeNull();
+  await contacts(companyB).expect(404);
+  await contacts(ids.organization,'&cursor=bad').expect(400);
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$1,revocation_reason='test' where id=$2",[ids.operator,granted]);
+  await contacts(ids.organization).expect(404);
+ });
+});
+
+describe('multiple Contact Points and affiliated people',()=>{
+ it('keeps multiple numbers per owner and multiple people in one company; a shared number is only a candidate',async()=>{
+  const personA=randomUUID(),personC=randomUUID(),personWithoutPhone=randomUUID();
+  for(const [id,name] of [[personA,'合成担当者A'],[personC,'合成担当者C'],[personWithoutPhone,'電話番号未登録担当者']]){
+   await db.admin.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,$4,'ACTIVE')",[id,ids.tenant,ids.organization,name]);
+  }
+  const numbers=[
+   [ids.organization,null,'03-0000-0000','0300000000'],
+   [ids.organization,null,'03-0000-0001','0300000001'],
+   [null,personA,'090-0000-0000','09000000000'],
+   [null,personA,'03-0000-0000','0300000000'],
+   [null,personC,'080-0000-0000','08000000000'],
+   [companyB,null,'03-0000-0000','0300000000'],
+  ];
+  for(const [org,person,phone,normalized] of numbers){
+   await db.admin.query(`insert into factact.contact_points(id,tenant_id,organization_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state)
+    values($1,$2,$3,$4,$5,$6,'synthetic',now(),'UNVERIFIED')`,[randomUUID(),ids.tenant,org,person,phone,normalized]);
+  }
+  await grant(['READ']);
+  const contacts=await reader.registryContactPoints(ids.tenant,actor,ids.service,ids.organization,20,null);
+  expect(contacts?.items).toHaveLength(5);
+  expect(contacts?.items.filter(item=>item.ownerType==='ORGANIZATION')).toHaveLength(2);
+  expect(contacts?.items.filter(item=>item.personId===personA)).toHaveLength(2);
+  expect(contacts?.items.filter(item=>item.personId===personC)).toHaveLength(1);
+  expect(contacts?.items.every(item=>item.verificationState==='UNVERIFIED')).toBe(true);
+  const people=await reader.registryPeople(ids.tenant,actor,ids.service,ids.organization,20,null);
+  expect(people?.items.map(item=>item.personId)).toEqual(expect.arrayContaining([personA,personC,personWithoutPhone]));
+  expect(await reader.registryContactPoints(ids.tenant,actor,ids.service,companyB,20,null)).toBeNull();
+  // Independent Service-level directory authorization for caller matching.
+  for(const [object,ops] of [['SUPPORT',['CREATE']],['REGISTRY',['READ']]] as const){
+   await db.admin.query(`insert into factact.scoped_actor_grants
+    (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+    values($1,$2,$3,$4,$5,'SERVICE',$6,$7,now()-interval '1 day',$8)`,[randomUUID(),ids.tenant,actor,ids.service,ids.contract,object,ops,ids.operator]);
+  }
+  const shared=await reader.scopedMemberCandidates(ids.tenant,actor,ids.service,'','03-0000-0000');
+  expect(shared.items.map(item=>item.organizationId).sort()).toEqual([ids.organization,companyB].sort());
+  const personal=await reader.scopedMemberCandidates(ids.tenant,actor,ids.service,'','090-0000-0000');
+  expect(personal.items.map(item=>item.organizationId)).toEqual([ids.organization]);
+  expect((await db.admin.query('select count(*)::int n from factact.support_events')).rows[0].n).toBe(0);
+ });
+});

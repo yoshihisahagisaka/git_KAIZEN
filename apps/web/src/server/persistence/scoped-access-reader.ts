@@ -77,6 +77,13 @@ export interface ScopedSupportWorkHistory {
  work:ScopedSupportWorkSummary;entries:ScopedSupportHistoryEntry[];nextCursor:string|null;
 }
 
+export interface ScopedContactPointPage {
+ organizationId:string;organizationName:string;
+ items:Array<{contactId:string;ownerType:'ORGANIZATION'|'PERSON';personId:string|null;personName:string|null;
+  phone:string;verificationState:'UNVERIFIED'|'VERIFIED';observedAt:string;verifiedAt:string|null;
+  sourceKind:'INITIAL_IMPORT'|'OTHER'}>;
+ nextCursor:string|null;
+}
 export interface ScopedRegistryPeopleCursor {displayName:string;personId:string}
 export interface ScopedRegistryPeoplePage {
  organizationId:string;organizationName:string;
@@ -117,6 +124,49 @@ export class PgScopedAccessReader {
  /** Reuse the existing verified Organization ServiceRecipient and REGISTRY READ
   * grant. The caller's affiliation is never an authorization input. No email,
   * global count, unverified observation or cross-customer query is projected. */
+ /** Contact Points are search hints, never identity or Authority.
+  * Resolve the exact active Organization Recipient before projecting numbers. */
+ async registryContactPoints(tenantId:string,actorId:string,serviceId:string,organizationId:string,
+  limit:number,cursor:string|null):Promise<ScopedContactPointPage|null>{
+  if(![tenantId,actorId,serviceId,organizationId].every(id=>z.uuid().safeParse(id).success)||
+   !Number.isInteger(limit)||limit<1||limit>50||(cursor!==null&&!z.uuid().safeParse(cursor).success))return null;
+  const at=this.clock.now();if(!Number.isFinite(Date.parse(at)))return null;
+  return withTenant(this.pool,tenantId,async db=>{
+   const {rows:contexts}=await db.query<{recipient_id:string;contract_id:string;organization_name:string}>(`
+    select r.id as recipient_id,c.id as contract_id,o.name as organization_name
+    from factact.service_recipients r
+    join factact.organizations o on o.tenant_id=r.tenant_id and o.id=r.recipient_organization_id and o.status='ACTIVE'
+    join factact.services s on s.tenant_id=r.tenant_id and s.id=r.service_id and s.status='ACTIVE'
+    join factact.contract_profiles c on c.tenant_id=s.tenant_id and c.service_id=s.id
+      and c.status='ACTIVE' and c.effective_from<=$4::timestamptz
+      and (c.effective_to is null or c.effective_to>$4::timestamptz)
+    where r.tenant_id=$1 and r.service_id=$2 and r.recipient_organization_id=$3
+      and r.recipient_type='ORGANIZATION' and r.status='ACTIVE'`,[tenantId,serviceId,organizationId,at]);
+   if(contexts.length!==1)return null;
+   const context=contexts[0]!;
+   if(!await this.authorizedInTransaction(db,actorId,{
+    tenantId,serviceId,contractProfileId:context.contract_id,
+    scope:{kind:'SERVICE_RECIPIENT',serviceRecipientId:context.recipient_id},
+    objectKind:'REGISTRY',operation:'READ',
+   },at))return null;
+   const {rows}=await db.query<{id:string;person_id:string|null;person_name:string|null;display_phone:string;
+    verification_state:'UNVERIFIED'|'VERIFIED';observed_at:Date;verified_at:Date|null;source_kind:'INITIAL_IMPORT'|'OTHER'}>(`
+    select cp.id,cp.person_id,p.display_name as person_name,cp.display_phone,cp.verification_state,
+      cp.observed_at,cp.verified_at,case when cp.source like 'initial-import:%' then 'INITIAL_IMPORT' else 'OTHER' end as source_kind
+    from factact.contact_points cp
+    left join factact.people p on p.tenant_id=cp.tenant_id and p.id=cp.person_id
+    where cp.tenant_id=$1 and (cp.organization_id=$2 or (p.organization_id=$2 and p.lifecycle_status='ACTIVE'))
+     and ($3::uuid is null or cp.id>$3::uuid)
+    order by cp.id limit $4`,[tenantId,organizationId,cursor,limit+1]);
+   const page=rows.slice(0,limit);
+   return {organizationId,organizationName:context.organization_name,items:page.map(row=>({
+    contactId:row.id,ownerType:row.person_id?'PERSON':'ORGANIZATION',personId:row.person_id,personName:row.person_name,
+    phone:row.display_phone,verificationState:row.verification_state,observedAt:row.observed_at.toISOString(),
+    verifiedAt:row.verified_at?.toISOString()??null,sourceKind:row.source_kind,
+   })),nextCursor:rows.length>limit?page.at(-1)?.id??null:null};
+  },true);
+ }
+
  async registryPeople(tenantId:string,actorId:string,serviceId:string,organizationId:string,
   limit:number,cursor:ScopedRegistryPeopleCursor|null):Promise<ScopedRegistryPeoplePage|null>{
   if(![tenantId,actorId,serviceId,organizationId].every(id=>z.uuid().safeParse(id).success)||
