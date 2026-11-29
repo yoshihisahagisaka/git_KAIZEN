@@ -17,3 +17,11 @@ jobs:
       - run: npm run test:db
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+      # All browser fixtures are synthetic and use a disposable database.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: synthetic-browser-failure
+          path: test-results/
+          retention-days: 3
+          if-no-files-found: ignore
