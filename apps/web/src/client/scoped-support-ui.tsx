@@ -5,6 +5,7 @@ import {ProcedurePageReference} from './procedure-page-reference.js';
 import {ScopedReceptionWorkspace} from './scoped-support-intake.js';
 import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-reception.js';
 import {api,ApiError} from './api.js';
+import {ContactManagement} from './contact-management.js';
 import {ScopedContactPoints} from './scoped-contact-points.js';
 import {InitialImportEntry} from './initial-import-ui.js';
 import {ScopedRegistryReviewUI} from './scoped-registry-review-ui.js';
@@ -444,6 +445,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
         selectWork(id);setReceptionWork(id);return true;
        }}/>
       {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
+      <ContactManagement csrf={csrf} disabled={contextLocked}/>
       <ScopedRegistryReviewUI csrf={csrf}/>
       {error&&<p role="alert">{error}</p>}
       <div className="scoped-support-panels">

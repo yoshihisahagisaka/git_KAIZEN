@@ -1,3 +1,4 @@
+import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../../packages/application/src/contact-point-add-contract.js';
 import {normalizeCompany,normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
 import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSession} from '../../../../../packages/application/src/initial-import-contract.js';
 import type {Pool,PoolClient} from 'pg';
@@ -81,7 +82,7 @@ export interface ScopedContactPointPage {
  organizationId:string;organizationName:string;
  items:Array<{contactId:string;ownerType:'ORGANIZATION'|'PERSON';personId:string|null;personName:string|null;
   phone:string;verificationState:'UNVERIFIED'|'VERIFIED';observedAt:string;verifiedAt:string|null;
-  sourceKind:'INITIAL_IMPORT'|'OTHER'}>;
+  sourceKind:'INITIAL_IMPORT'|'CONTACT_ADD'|'OTHER'}>;
  nextCursor:string|null;
 }
 export interface ScopedRegistryPeopleCursor {displayName:string;personId:string}
@@ -126,6 +127,32 @@ export class PgScopedAccessReader {
   * global count, unverified observation or cross-customer query is projected. */
  /** Contact Points are search hints, never identity or Authority.
   * Resolve the exact active Organization Recipient before projecting numbers. */
+ async contactAddDirectory(principal:ContactAddPrincipal,q:string,limit:number,cursor:string|null):Promise<ContactManagementDirectory>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{data:ContactManagementDirectory}>('select factact.contact_add_directory_session($1,$2,$3,$4) data',[principal.sessionHash,q,limit,cursor]);
+   return rows[0]!.data;
+  },true);
+ }
+ async contactAddQueue(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<ContactAddQueuePage>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{data:ContactAddQueuePage}>('select factact.contact_add_queue_session($1,$2,$3,$4,$5,$6) data',[principal.sessionHash,serviceId,organizationId,mode,limit,cursor]);
+   return rows[0]!.data;
+  },true);
+ }
+ async contactAddPropose(principal:ContactAddPrincipal,input:ContactAddInput):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.contact_add_propose_session($1,$2,$3,$4,$5,$6::text[],$7,$8) id',
+    [principal.sessionHash,input.requestId,input.serviceId,input.owner.organizationId,input.owner.kind==='PERSON'?input.owner.personId:null,input.phones,input.sourceLabel,input.reason]);
+   return rows[0]!.id;
+  });
+ }
+ async contactAddConfirm(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.contact_add_confirm_session($1,$2,$3) id',[principal.sessionHash,changeId,summary]);
+   return rows[0]!.id;
+  });
+ }
+
  async registryContactPoints(tenantId:string,actorId:string,serviceId:string,organizationId:string,
   limit:number,cursor:string|null):Promise<ScopedContactPointPage|null>{
   if(![tenantId,actorId,serviceId,organizationId].every(id=>z.uuid().safeParse(id).success)||
@@ -150,9 +177,9 @@ export class PgScopedAccessReader {
     objectKind:'REGISTRY',operation:'READ',
    },at))return null;
    const {rows}=await db.query<{id:string;person_id:string|null;person_name:string|null;display_phone:string;
-    verification_state:'UNVERIFIED'|'VERIFIED';observed_at:Date;verified_at:Date|null;source_kind:'INITIAL_IMPORT'|'OTHER'}>(`
+    verification_state:'UNVERIFIED'|'VERIFIED';observed_at:Date;verified_at:Date|null;source_kind:'INITIAL_IMPORT'|'CONTACT_ADD'|'OTHER'}>(`
     select cp.id,cp.person_id,p.display_name as person_name,cp.display_phone,cp.verification_state,
-      cp.observed_at,cp.verified_at,case when cp.source like 'initial-import:%' then 'INITIAL_IMPORT' else 'OTHER' end as source_kind
+      cp.observed_at,cp.verified_at,case when cp.source like 'initial-import:%' then 'INITIAL_IMPORT' when cp.source like 'contact-add:%' then 'CONTACT_ADD' else 'OTHER' end as source_kind
     from factact.contact_points cp
     left join factact.people p on p.tenant_id=cp.tenant_id and p.id=cp.person_id
     where cp.tenant_id=$1 and (cp.organization_id=$2 or (p.organization_id=$2 and p.lifecycle_status='ACTIVE'))
