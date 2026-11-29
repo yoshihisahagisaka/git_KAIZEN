@@ -1,3 +1,4 @@
+import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../../packages/application/src/affiliated-person-contract.js';
 import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../../packages/application/src/contact-point-add-contract.js';
 import {normalizeCompany,normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
 import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSession} from '../../../../../packages/application/src/initial-import-contract.js';
@@ -127,6 +128,26 @@ export class PgScopedAccessReader {
   * global count, unverified observation or cross-customer query is projected. */
  /** Contact Points are search hints, never identity or Authority.
   * Resolve the exact active Organization Recipient before projecting numbers. */
+ async affiliatedPersonQueue(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<AffiliatedPersonQueuePage>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{data:AffiliatedPersonQueuePage}>('select factact.affiliated_person_queue_session($1,$2,$3,$4,$5,$6) data',[principal.sessionHash,serviceId,organizationId,mode,limit,cursor]);
+   return rows[0]!.data;
+  },true);
+ }
+ async affiliatedPersonPropose(principal:ContactAddPrincipal,input:AffiliatedPersonInput):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.affiliated_person_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) id',
+    [principal.sessionHash,input.requestId,input.serviceId,input.organizationId,input.displayName,input.email,input.lifecycleStatus,input.distinctPersonConfirmed,input.sourceLabel,input.reason]);
+   return rows[0]!.id;
+  });
+ }
+ async affiliatedPersonConfirm(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>{
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{id:string}>('select factact.affiliated_person_confirm_session($1,$2,$3) id',[principal.sessionHash,changeId,summary]);
+   return rows[0]!.id;
+  });
+ }
+
  async contactAddDirectory(principal:ContactAddPrincipal,q:string,limit:number,cursor:string|null):Promise<ContactManagementDirectory>{
   return withTenant(this.pool,principal.tenantId,async db=>{
    const {rows}=await db.query<{data:ContactManagementDirectory}>('select factact.contact_add_directory_session($1,$2,$3,$4) data',[principal.sessionHash,q,limit,cursor]);
