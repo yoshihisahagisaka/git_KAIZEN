@@ -83,7 +83,8 @@ export interface ScopedContactPointPage {
  organizationId:string;organizationName:string;
  items:Array<{contactId:string;ownerType:'ORGANIZATION'|'PERSON';personId:string|null;personName:string|null;
   phone:string;verificationState:'UNVERIFIED'|'VERIFIED';observedAt:string;verifiedAt:string|null;
-  sourceKind:'INITIAL_IMPORT'|'CONTACT_ADD'|'OTHER'}>;
+  usageState:'ACTIVE'|'RETIRED';contactRevision:number;usageChangedAt:string|null;
+  sourceKind:'INITIAL_IMPORT'|'CONTACT_ADD'|'CONTACT_LIFECYCLE'|'OTHER'}>;
  nextCursor:string|null;
 }
 export interface ScopedRegistryPeopleCursor {displayName:string;personId:string}
@@ -198,9 +199,9 @@ export class PgScopedAccessReader {
     objectKind:'REGISTRY',operation:'READ',
    },at))return null;
    const {rows}=await db.query<{id:string;person_id:string|null;person_name:string|null;display_phone:string;
-    verification_state:'UNVERIFIED'|'VERIFIED';observed_at:Date;verified_at:Date|null;source_kind:'INITIAL_IMPORT'|'CONTACT_ADD'|'OTHER'}>(`
+    verification_state:'UNVERIFIED'|'VERIFIED';observed_at:Date;verified_at:Date|null;usage_state:'ACTIVE'|'RETIRED';contact_revision:number;usage_changed_at:Date|null;source_kind:'INITIAL_IMPORT'|'CONTACT_ADD'|'CONTACT_LIFECYCLE'|'OTHER'}>(`
     select cp.id,cp.person_id,p.display_name as person_name,cp.display_phone,cp.verification_state,
-      cp.observed_at,cp.verified_at,case when cp.source like 'initial-import:%' then 'INITIAL_IMPORT' when cp.source like 'contact-add:%' then 'CONTACT_ADD' else 'OTHER' end as source_kind
+      cp.observed_at,cp.verified_at,cp.usage_state,cp.contact_revision,cp.usage_changed_at,case when cp.source like 'initial-import:%' then 'INITIAL_IMPORT' when cp.source like 'contact-add:%' then 'CONTACT_ADD' when cp.source like 'contact-lifecycle:%' then 'CONTACT_LIFECYCLE' else 'OTHER' end as source_kind
     from factact.contact_points cp
     left join factact.people p on p.tenant_id=cp.tenant_id and p.id=cp.person_id
     where cp.tenant_id=$1 and (cp.organization_id=$2 or (p.organization_id=$2 and p.lifecycle_status='ACTIVE'))
@@ -211,6 +212,7 @@ export class PgScopedAccessReader {
     contactId:row.id,ownerType:row.person_id?'PERSON':'ORGANIZATION',personId:row.person_id,personName:row.person_name,
     phone:row.display_phone,verificationState:row.verification_state,observedAt:row.observed_at.toISOString(),
     verifiedAt:row.verified_at?.toISOString()??null,sourceKind:row.source_kind,
+    usageState:row.usage_state,contactRevision:row.contact_revision,usageChangedAt:row.usage_changed_at?.toISOString()??null,
    })),nextCursor:rows.length>limit?page.at(-1)?.id??null:null};
   },true);
  }
@@ -1282,7 +1284,7 @@ export class PgScopedAccessReader {
    const {rows}=await db.query<{id:string;name:string;phone_match:boolean}>(`
      select distinct o.id,o.name,exists(
        select 1 from factact.contact_points cp
-       where cp.tenant_id=o.tenant_id and cp.normalized_phone=$2
+       where cp.tenant_id=o.tenant_id and cp.normalized_phone=$2 and cp.usage_state='ACTIVE'
        and (cp.organization_id=o.id or exists(
         select 1 from factact.people p where p.tenant_id=o.tenant_id
         and p.id=cp.person_id and p.organization_id=o.id and p.lifecycle_status='ACTIVE'

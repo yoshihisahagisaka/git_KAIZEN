@@ -26,7 +26,8 @@ export function ScopedContactPoints({serviceId,organizationId}:{serviceId:string
    {page&&!page.items.length&&<p>表示できる電話番号はありません。</p>}
    {page&&<ul>{page.items.map(item=><li key={item.contactId}>
     <strong>{item.ownerType==='ORGANIZATION'?'企業':item.personName??'担当者'}：{item.phone}</strong>
-    <p>{item.verificationState==='VERIFIED'?'確認済み':'未確認'} ／ {item.sourceKind==='INITIAL_IMPORT'?'初期情報取込':item.sourceKind==='CONTACT_ADD'?'連絡先追加申請':'その他の登録情報'}</p>
+    <p>利用状態：{item.usageState==='RETIRED'?'利用停止':'有効'}</p>
+    <p>{item.verificationState==='VERIFIED'?'確認済み':'未確認'} ／ {item.sourceKind==='INITIAL_IMPORT'?'初期情報取込':item.sourceKind==='CONTACT_ADD'?'連絡先追加申請':item.sourceKind==='CONTACT_LIFECYCLE'?'電話番号訂正':'その他の登録情報'}</p>
     <small>情報取得：{time(item.observedAt)} ／ 実態確認：{time(item.verifiedAt)}</small>
    </li>)}</ul>}
    {page?.nextCursor&&<button type="button" disabled={busy} onClick={()=>setCursor(page.nextCursor)}>次へ</button>}
