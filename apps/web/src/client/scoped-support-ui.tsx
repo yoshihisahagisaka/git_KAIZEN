@@ -5,6 +5,7 @@ import {ProcedurePageReference} from './procedure-page-reference.js';
 import {ScopedReceptionWorkspace} from './scoped-support-intake.js';
 import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-reception.js';
 import {api,ApiError} from './api.js';
+import {InitialImportEntry} from './initial-import-ui.js';
 import {ScopedRegistryReviewUI} from './scoped-registry-review-ui.js';
 import type {
   ScopedOwnerCandidates,ScopedRegistryPeoplePage,
@@ -440,6 +441,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
         if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return false;
         selectWork(id);setReceptionWork(id);return true;
        }}/>
+      {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
       <ScopedRegistryReviewUI csrf={csrf}/>
       {error&&<p role="alert">{error}</p>}
       <div className="scoped-support-panels">

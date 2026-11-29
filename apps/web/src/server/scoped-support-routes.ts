@@ -14,6 +14,7 @@ export interface ScopedSupportReader {
  publicReceiptPage?(tenantId:string,actorId:string,serviceId:string,cursor:{receivedAt:string;id:string}|null):Promise<{items:PublicReceiptView[];nextCursor:{receivedAt:string;id:string}|null}>;
  relatedInquiries?(tenantId:string,actorId:string,workId:string):Promise<{eventId:string;items:{eventId:string;workId:string;title:string;status:string}[];canEdit:boolean}|null>;
  changeRelatedInquiry?(tenantId:string,actorId:string,workId:string,targetEventId:string,commandId:string,kind:'LINKED'|'UNLINKED'):Promise<{revision:number}>;
+ initialImportOrganizationCandidates?(tenantId:string,actorId:string,serviceId:string,inputs:readonly {row:number;company:string;phone:string}[]):Promise<{rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]}|null>;
  scopedMemberCandidates?(tenantId:string,actorId:string,serviceId:string,company:string,phone:string):Promise<{items:MemberCandidate[];tooMany:boolean}>;
  scopedIntakeServices?(tenantId:string,actorId:string,limit:number,
   cursor:ScopedIntakeServiceCursor|null):Promise<ScopedIntakeServicePage>;
@@ -115,6 +116,26 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
    const data=await reader.scopedIntakeOrganizations!(actor.tenantId,actor.id,serviceId,query.limit,cursor,query.q);
    res.json({ok:true,data:{items:data.items,nextCursor:data.nextCursor?
     Buffer.from(JSON.stringify(data.nextCursor)).toString('base64url'):null}});
+  });
+ }
+ // Initial information import preview is read-only and uses independent
+ // REGISTRY authority, not the SUPPORT intake permission. The endpoint is
+ // mounted behind the same session, exact Origin and CSRF boundary.
+ if(reader.initialImportOrganizationCandidates){
+  const schema=z.strictObject({rows:z.array(z.strictObject({
+   row:z.number().int().min(2).max(5001),company:z.string().trim().min(1).max(200),
+   phone:z.string().max(80),
+  })).min(1).max(10)}).refine(x=>new Set(x.rows.map(r=>r.row)).size===x.rows.length);
+  router.get('/scoped/initial-import/services/:serviceId/eligibility',async(req,res)=>{
+   const serviceId=z.uuid().parse(req.params.serviceId);
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   found(await reader.initialImportOrganizationCandidates!(actor.tenantId,actor.id,serviceId,[]));
+   res.json({ok:true,data:{eligible:true}});
+  });
+  router.post('/scoped/initial-import/services/:serviceId/organization-candidates',async(req,res)=>{
+   const serviceId=z.uuid().parse(req.params.serviceId),input=schema.parse(req.body);
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   res.json({ok:true,data:found(await reader.initialImportOrganizationCandidates!(actor.tenantId,actor.id,serviceId,input.rows))});
   });
  }
  // POST keeps customer search terms out of URL/access logs; read-only operation.
