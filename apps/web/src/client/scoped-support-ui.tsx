@@ -5,6 +5,7 @@ import {ProcedurePageReference} from './procedure-page-reference.js';
 import {ScopedReceptionWorkspace} from './scoped-support-intake.js';
 import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-reception.js';
 import {api,ApiError} from './api.js';
+import {ScopedContactPoints} from './scoped-contact-points.js';
 import {InitialImportEntry} from './initial-import-ui.js';
 import {ScopedRegistryReviewUI} from './scoped-registry-review-ui.js';
 import type {
@@ -138,6 +139,7 @@ function ScopedRegistryContext({work,csrf}:{work:ScopedSupportWorkSummary;csrf:s
     {writeError&&<p role="alert" className="scoped-write-error">{writeError}</p>}
     {page&&<>
       <strong className="scoped-registry-organization">{page.organizationName}</strong>
+      <ScopedContactPoints key={serviceId+":"+organizationId} serviceId={serviceId} organizationId={organizationId}/>
       {!page.items.length&&<p>登録されている方はいません。</p>}
       <ul>{page.items.map(person=><li key={person.personId}>
         <span>{person.displayName}</span><span>{lifecycleLabels[person.lifecycleStatus]}</span>

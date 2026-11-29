@@ -204,3 +204,33 @@ describe('SCOPED Registry display-name HTTP proposal',()=>{
   await devices(ids.organization).expect(404);
  });
 });
+
+describe('scoped Contact Point directory',()=>{
+ const contacts=(organizationId:string,query='')=>request(app).get('/api/scoped/registry/organizations/'+organizationId+'/contact-points?serviceId='+ids.service+query).set('Cookie',cookie);
+ it('projects only authorized company and active person contacts, without raw source locators',async()=>{
+  const activePerson=randomUUID();
+  await db.admin.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,'合成担当者','ACTIVE')",[activePerson,ids.tenant,ids.organization]);
+  await db.admin.query(`insert into factact.contact_points(id,tenant_id,organization_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state,verified_at)
+   values($1,$2,$3,null,'03-0000-0000','0300000000','initial-import:private-source',now(),'UNVERIFIED',null),
+   ($4,$2,null,$5,'03-0000-0001','0300000001','synthetic verified source',now(),'VERIFIED',now()),
+   ($6,$2,null,$7,'03-0000-0002','0300000002','inactive source',now(),'UNVERIFIED',null),
+   ($8,$2,$9,null,'03-0000-0003','0300000003','hidden source',now(),'UNVERIFIED',null)`,
+   [randomUUID(),ids.tenant,ids.organization,randomUUID(),activePerson,randomUUID(),ids.person,randomUUID(),companyB]);
+  await contacts(ids.organization).expect(404);
+  const granted=await grant(['READ']);
+  const result=(await contacts(ids.organization).expect(200)).body.data;
+  expect(result.items).toHaveLength(2);
+  expect(result.items).toEqual(expect.arrayContaining([
+   expect.objectContaining({ownerType:'ORGANIZATION',phone:'03-0000-0000',verificationState:'UNVERIFIED',verifiedAt:null,sourceKind:'INITIAL_IMPORT'}),
+   expect.objectContaining({ownerType:'PERSON',personId:activePerson,personName:'合成担当者',phone:'03-0000-0001',verificationState:'VERIFIED',sourceKind:'OTHER'}),
+  ]));
+  expect(JSON.stringify(result)).not.toMatch(/private-source|hidden source|03-0000-0002|03-0000-0003/);
+  const first=(await contacts(ids.organization,'&limit=1').expect(200)).body.data;
+  const second=(await contacts(ids.organization,'&limit=1&cursor='+first.nextCursor).expect(200)).body.data;
+  expect(first.items[0].contactId).not.toBe(second.items[0].contactId);expect(second.nextCursor).toBeNull();
+  await contacts(companyB).expect(404);
+  await contacts(ids.organization,'&cursor=bad').expect(400);
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$1,revocation_reason='test' where id=$2",[ids.operator,granted]);
+  await contacts(ids.organization).expect(404);
+ });
+});
