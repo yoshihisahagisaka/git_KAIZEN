@@ -1006,9 +1006,89 @@ export class PgScopedAccessReader {
    const receipt=await db.query('select id from factact.public_support_receipts where id=$1 and service_id=$2',[receiptId,serviceId]);
    if(receipt.rowCount!==1)throw denied();
    await db.query('insert into factact.public_support_receipt_links(tenant_id,receipt_id,event_id,actor_operator_id,recorded_at) values($1,$2,$3,$4,now()) on conflict(tenant_id,receipt_id) do nothing',[tenantId,receiptId,work.support_event_id,actorId]);
-   const linked=await db.query<{event_id:string}>('select event_id from factact.public_support_receipt_links where receipt_id=$1',[receiptId]);
+   await db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[tenantId+':public-receipt:'+receiptId]);
+   const linked=await db.query<{event_id:string}>(`select coalesce(c.target_event_id,l.event_id) as event_id
+    from factact.public_support_receipt_links l
+    left join lateral(select target_event_id from factact.public_support_receipt_corrections where tenant_id=l.tenant_id and receipt_id=l.receipt_id order by revision desc limit 1) c on true
+    where l.tenant_id=$1 and l.receipt_id=$2`,[tenantId,receiptId]);
    if(linked.rows[0]?.event_id!==work.support_event_id)throw new DomainError('CONFLICT','このWeb受付は既に別の問い合わせに関連登録されています。',409);
    return {linked:true as const};
+  });
+ }
+
+ /** Original public receipt: separate service-level authority plus Work READ.
+  * Corrections append a destination revision, never edit original submission. */
+ async workPublicReceipts(tenantId:string,actorId:string,workId:string,cursor:string|null){
+  const at=this.clock.now();
+  return withTenant(this.pool,tenantId,async db=>{
+   const w=await this.authorizedSupportWork(db,tenantId,actorId,workId,at);
+   if(!w)return null;
+   for(const op of ['CREATE','READ'] as const)
+    if(!await this.scopedCanCreateService(db,tenantId,actorId,w.service_id,at,op))return null;
+   const q=await db.query<{id:string;received_at:Date;company_name:string;department:string;contact_name:string;email:string;phone:string;category:string;description:string;revision:number}>(`
+    select r.id,r.received_at,r.company_name,r.department,r.contact_name,r.email,r.phone,r.category,r.description,coalesce(c.revision,0) as revision
+    from factact.public_support_receipt_links l
+    join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id
+    left join lateral(select revision,target_event_id from factact.public_support_receipt_corrections
+      where tenant_id=l.tenant_id and receipt_id=l.receipt_id order by revision desc limit 1) c on true
+    where l.tenant_id=$1 and r.service_id=$2 and coalesce(c.target_event_id,l.event_id)=$3
+      and ($4::uuid is null or r.id>$4::uuid)
+    order by r.id limit 21`,[tenantId,w.service_id,w.support_event_id,cursor]);
+   const items=q.rows.slice(0,20).map(x=>({id:x.id,receivedAt:x.received_at.toISOString(),company:x.company_name,department:x.department,name:x.contact_name,email:x.email,phone:x.phone,category:x.category,description:x.description,revision:x.revision}));
+   return {items,nextCursor:q.rows.length>20?items.at(-1)?.id??null:null,
+    canCorrect:!!await this.authorizedSupportWork(db,tenantId,actorId,workId,at,'UPDATE')};
+  },true);
+ }
+
+ async correctPublicReceipt(tenantId:string,actorId:string,workId:string,receiptId:string,targetEventId:string,commandId:string,expectedRevision:number,reason:string){
+  const denied=()=>new DomainError('NOT_FOUND','Web受付の関連を訂正できません。',404);
+  const conflict=()=>new DomainError('CONFLICT','Web受付の関連が変更されています。再取得してください。',409);
+  if(![tenantId,actorId,workId,receiptId,targetEventId,commandId].every(x=>z.uuid().safeParse(x).success)
+   ||!Number.isInteger(expectedRevision)||expectedRevision<0||expectedRevision>=2147483647||!reason.trim()||reason.length>1000)throw new DomainError('INVALID_INPUT','訂正内容を確認してください。',400);
+  return withTenant(this.pool,tenantId,async db=>{
+   await db.query('select factact.lock_scoped_actor_authority($1::uuid,$2::uuid)',[tenantId,actorId]);
+   const at=this.clock.now();
+   const source=await this.authorizedSupportWork(db,tenantId,actorId,workId,at);
+   if(!source||source.support_event_id===targetEventId)throw denied();
+   const target=await db.query<{id:string}>("select id from factact.work where tenant_id=$1 and support_event_id=$2 and lane='SUPPORT' and service_id=$3",[tenantId,targetEventId,source.service_id]);
+   if(target.rows.length!==1)throw denied();
+   const ids=[workId,target.rows[0]!.id].sort();
+   for(const id of ids){
+    const w=await this.authorizedSupportWork(db,tenantId,actorId,id,at,'UPDATE',true);
+    if(!w||w.service_id!==source.service_id||!await this.authorizedSupportWork(db,tenantId,actorId,id,at,'READ'))throw denied();
+   }
+   for(const op of ['CREATE','READ'] as const)
+    if(!await this.scopedCanCreateService(db,tenantId,actorId,source.service_id,at,op))throw denied();
+   // Serialize corrections for a receipt even when actors or Works differ.
+   await db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[tenantId+':public-receipt:'+receiptId]);
+   const original=await db.query<{event_id:string}>(`select l.event_id from factact.public_support_receipt_links l
+    join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id
+    where l.tenant_id=$1 and l.receipt_id=$2 and r.service_id=$3`,[tenantId,receiptId,source.service_id]);
+   if(original.rows.length!==1)throw denied();
+   const replay=await db.query<{receipt_id:string;source_event_id:string;target_event_id:string;actor_operator_id:string;revision:number;reason:string}>(
+    'select receipt_id,source_event_id,target_event_id,actor_operator_id,revision,reason from factact.public_support_receipt_corrections where tenant_id=$1 and command_id=$2',[tenantId,commandId]);
+   const p=replay.rows[0];
+   if(p){
+    if(p.receipt_id!==receiptId||p.source_event_id!==source.support_event_id||p.target_event_id!==targetEventId||p.actor_operator_id!==actorId||p.revision!==expectedRevision+1||p.reason!==reason)throw conflict();
+    return {revision:p.revision};
+   }
+   const current=await db.query<{revision:number;target_event_id:string}>('select revision,target_event_id from factact.public_support_receipt_corrections where tenant_id=$1 and receipt_id=$2 order by revision desc limit 1',[tenantId,receiptId]);
+   const prev=current.rows[0];
+   if((prev?.revision??0)!==expectedRevision||(prev?.target_event_id??original.rows[0]!.event_id)!==source.support_event_id)throw conflict();
+   const revision=expectedRevision+1;
+   const inserted=await db.query(`insert into factact.public_support_receipt_corrections
+    (tenant_id,receipt_id,revision,source_event_id,target_event_id,command_id,actor_operator_id,reason,recorded_at)
+    values($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()) on conflict do nothing`,
+    [tenantId,receiptId,revision,source.support_event_id,targetEventId,commandId,actorId,reason]);
+   if(inserted.rowCount!==1)throw conflict();
+   const after=this.clock.now();
+   for(const id of ids){
+    const w=await this.authorizedSupportWork(db,tenantId,actorId,id,after,'UPDATE');
+    if(!w||w.service_id!==source.service_id||!await this.authorizedSupportWork(db,tenantId,actorId,id,after,'READ'))throw denied();
+   }
+   for(const op of ['CREATE','READ'] as const)
+    if(!await this.scopedCanCreateService(db,tenantId,actorId,source.service_id,after,op))throw denied();
+   return {revision};
   });
  }
 

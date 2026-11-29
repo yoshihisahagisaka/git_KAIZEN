@@ -8,6 +8,8 @@ import {DomainError,found} from '../../../../packages/domain/src/join.js';
 import type {ScopedOwnerCandidates,ScopedPendingReceiptPage,ScopedIntakeReceipt,ScopedIntakeOrganizationCursor,ScopedIntakeOrganizationPage,ScopedIntakeServiceCursor,ScopedIntakeServicePage,ScopedSupportServiceContextPage,ScopedSupportHistoryCursor,ScopedSupportWorkHistory,ScopedSupportWorkCursor,ScopedSupportWorkPage,ScopedSupportWorkSummary} from './persistence/scoped-access-reader.js';
 
 export interface ScopedSupportReader {
+ workPublicReceipts?(tenantId:string,actorId:string,workId:string,cursor:string|null):Promise<{items:(PublicReceiptView&{revision:number})[];nextCursor:string|null;canCorrect:boolean}|null>;
+ correctPublicReceipt?(tenantId:string,actorId:string,workId:string,receiptId:string,targetEventId:string,commandId:string,expectedRevision:number,reason:string):Promise<{revision:number}>;
  linkPublicReceipt?(tenantId:string,actorId:string,serviceId:string,receiptId:string,workId:string):Promise<{linked:true}>;
  publicReceiptPage?(tenantId:string,actorId:string,serviceId:string,cursor:{receivedAt:string;id:string}|null):Promise<{items:PublicReceiptView[];nextCursor:{receivedAt:string;id:string}|null}>;
  relatedInquiries?(tenantId:string,actorId:string,workId:string):Promise<{eventId:string;items:{eventId:string;workId:string;title:string;status:string}[];canEdit:boolean}|null>;
@@ -196,6 +198,18 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
    const workId=z.uuid().parse(req.params.id),q=schema.parse(req.query);
    const actor=(res.locals.session as {operator:Operator}).operator;
    res.json({ok:true,data:found(await reader.scopedOwnerCandidates!(actor.tenantId,actor.id,workId,q.limit,q.cursor??null))});
+  });
+ }
+ if(reader.workPublicReceipts&&reader.correctPublicReceipt){
+  router.get('/scoped/support-work/:id/web-receipts',async(req,res)=>{
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   const {cursor}=z.strictObject({cursor:z.uuid().optional()}).parse(req.query);
+   res.json({ok:true,data:found(await reader.workPublicReceipts!(actor.tenantId,actor.id,z.uuid().parse(req.params.id),cursor??null))});
+  });
+  router.post('/scoped/support-work/:id/web-receipts/correct',async(req,res)=>{
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   const q=z.strictObject({receiptId:z.uuid(),targetEventId:z.uuid(),commandId:z.uuid(),expectedRevision:z.number().int().min(0).max(2147483646),reason:z.string().trim().min(1).max(1000)}).parse(req.body);
+   res.json({ok:true,data:await reader.correctPublicReceipt!(actor.tenantId,actor.id,z.uuid().parse(req.params.id),q.receiptId,q.targetEventId,q.commandId,q.expectedRevision,q.reason)});
   });
  }
  if(reader.relatedInquiries&&reader.changeRelatedInquiry){

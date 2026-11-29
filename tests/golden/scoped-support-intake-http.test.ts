@@ -440,3 +440,53 @@ describe('atomic web receipt intake',()=>{
   ]);
  });
 });
+
+describe('Web receipt original and correction',()=>{
+ it('moves only the association, preserves original and Work, and rejects stale or unauthorized correction',async()=>{
+  await grant();await operationGrant('UPDATE');const readGrant=await operationGrant('READ');
+  const receiptId=randomUUID();
+  await db.admin.query(`insert into factact.public_support_receipts(id,tenant_id,service_id,submission_id,company_name,department,contact_name,email,phone,category,description,privacy_notice_version)
+   values($1,$2,$3,$4,'Synthetic company','Synthetic dept','申告者','test@example.invalid','0312345678','PC','原文を保持','v1')`,[receiptId,ids.tenant,ids.service,randomUUID()]);
+  async function receive(suffix:string){
+   const payload=intake();payload.caller.organizationName+=' '+suffix;payload.caller.displayName+=' '+suffix;
+   const data=(await post(payload).expect(201)).body.data as {eventId:string;workId:string};
+   const own=(await getBeneficiary(data.eventId).expect(200)).body.data;
+   await postBeneficiary(data.eventId,{requestId:randomUUID(),serviceId:ids.service,expectedRevision:0,kind:'CONFIRMED',organizationId:own.callerOrganizationId,humanConfirmed:true,reason:'確認'}).expect(200);
+   return data;
+  }
+  const a=await receive('receipt-A'),b=await receive('receipt-B');
+  const base='/api/scoped/support-intake/services/'+ids.service+'/web-receipts';
+  const link=(workId:string)=>request(app).post(base+'/'+receiptId+'/link').set('Cookie',cookie).set('Origin',config.origin).set('x-csrf-token','csrf').send({workId});
+  const url=(id:string)=>'/api/scoped/support-work/'+id+'/web-receipts';
+  const get=(id:string)=>request(app).get(url(id)).set('Cookie',cookie);
+  const change=(id:string,body:object,csrf='csrf')=>request(app).post(url(id)+'/correct').set('Cookie',cookie).set('Origin',config.origin).set('x-csrf-token',csrf).send(body);
+  const snapshot=async()=>(await db.admin.query('select id,status,lifecycle_revision from factact.work where id=any($1::uuid[]) order by id',[[a.workId,b.workId]])).rows;
+  const before=await snapshot();
+  await link(a.workId).expect(200);
+  expect((await get(a.workId).expect(200)).body.data.items).toEqual([expect.objectContaining({id:receiptId,description:'原文を保持',revision:0})]);
+  expect((await get(b.workId).expect(200)).body.data.items).toEqual([]);
+  const payload={receiptId,targetEventId:b.eventId,expectedRevision:0,commandId:randomUUID(),reason:'誤関連訂正'};
+  await change(a.workId,payload,'wrong').expect(403);
+  await change(a.workId,{...payload,targetEventId:randomUUID()}).expect(404);
+  await change(a.workId,{...payload,reason:''}).expect(400);
+  await change(a.workId,payload).expect(200);
+  await change(a.workId,payload).expect(200);
+  await change(a.workId,{...payload,reason:'変更'}).expect(409);
+  await change(a.workId,{...payload,commandId:randomUUID()}).expect(409);
+  expect((await get(a.workId).expect(200)).body.data.items).toEqual([]);
+  expect((await get(b.workId).expect(200)).body.data.items).toEqual([expect.objectContaining({id:receiptId,description:'原文を保持',revision:1})]);
+  await link(a.workId).expect(409);await link(b.workId).expect(200);
+  expect((await request(app).get(base).set('Cookie',cookie).expect(200)).body.data.items).toEqual([]);
+  expect((await db.admin.query('select event_id from factact.public_support_receipt_links where receipt_id=$1',[receiptId])).rows).toEqual([{event_id:a.eventId}]);
+  expect((await db.admin.query('select source_event_id,target_event_id,revision,reason from factact.public_support_receipt_corrections where receipt_id=$1',[receiptId])).rows).toEqual([{source_event_id:a.eventId,target_event_id:b.eventId,revision:1,reason:'誤関連訂正'}]);
+  expect((await db.admin.query('select description from factact.public_support_receipts where id=$1',[receiptId])).rows).toEqual([{description:'原文を保持'}]);
+  expect(await snapshot()).toEqual(before);
+  await change(b.workId,{receiptId,targetEventId:a.eventId,expectedRevision:1,commandId:randomUUID(),reason:'再訂正'}).expect(200);
+  expect((await get(a.workId).expect(200)).body.data.items).toEqual([expect.objectContaining({id:receiptId,revision:2})]);
+  await change(a.workId,payload).expect(200);
+  expect((await get(a.workId).expect(200)).body.data.items).toEqual([expect.objectContaining({id:receiptId,revision:2})]);
+  await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='停止' where id=$1`,[readGrant,ids.operator]);
+  await get(a.workId).expect(404);
+  await change(a.workId,payload).expect(404);
+ });
+});

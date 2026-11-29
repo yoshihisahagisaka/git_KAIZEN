@@ -1,4 +1,5 @@
 import {RelatedInquiries} from './related-inquiries.js';
+import {WorkPublicReceipts} from './work-public-receipts.js';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {ProcedurePageReference} from './procedure-page-reference.js';
 import {ScopedReceptionWorkspace} from './scoped-support-intake.js';
@@ -461,6 +462,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
               {detailBusy&&!detail?<p role="status">詳細を確認しています…</p>:null}
               {detail&&history&&<>
                 <h3>{detail.title}</h3><WorkSummary work={detail}/>
+                <WorkPublicReceipts key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy} refresh={revision}/>
                 <RelatedInquiries key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy}
                  onOpen={id=>{if(writeInFlight.current)return;if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return;selectWork(id);}}/>
                  <ProcedurePageReference workId={detail.workId}/>
