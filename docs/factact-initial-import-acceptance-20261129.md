@@ -1,0 +1,6 @@
+# A4 synthetic initial Organization import acceptance
+Base PR #184 b111ffdd8b4a49b809e572c159880bffda3992ee, CI #782 SUCCESS.
+- Browser scenario uses actual repository organizations.csv, existing React UI, authenticated HTTP and disposable PostgreSQL; two distinct synthetic actors, explicit review select-all. Hold duplicate/shared-phone rows, adopt two companies, verify no Work during import and contact remains UNVERIFIED.
+- Simulate MOT/TEL URL /support/cti?tel=...; expect URL stripped, matching imported contact, no Work from opening or candidate selection. Receive new person in existing company, explicitly confirm beneficiary, retain original prior Work.
+- Create synthetic public receipt using existing persistence entry (not live Turnstile), select from Web queue, exact company/phone match and prior authorized history. No auto-link/Work. This is application acceptance, not actual Windows MOT/TEL, live public endpoint, real customer source, hosted or release acceptance.
+- No implementation or migration change; CI must execute before acceptance PASS. Employee registration and broad non-recipient reconciliation, independent security gate and actual environment acceptance remain. SECURITY_NO_GO retained.

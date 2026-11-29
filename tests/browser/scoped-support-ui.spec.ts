@@ -1,6 +1,9 @@
 import {test,expect,type Page} from '@playwright/test';
 import type {Server} from 'node:http';
 import {randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
+import {PgPublicSupportReceiptStore} from '../../apps/web/src/server/persistence/public-support-receipt.js';
 import pino from 'pino';
 import {ids,testDatabase,freePort} from '../fixtures/database.js';
 import {withTenant} from '../../apps/web/src/server/persistence/database.js';
@@ -720,4 +723,108 @@ test('initial import select all applies only to the current review page, support
  await queue.getByRole('button',{name:'次へ',exact:true}).click();
  await expect(rows).toHaveCount(1);
  await expect(all).not.toBeChecked();await expect(rows.first()).not.toBeChecked();
+});
+
+test('A4 real synthetic CSV to independent registration, CTI lookup, support history and Web receipt',async({page,browser})=>{
+ test.setTimeout(90_000);
+ const reviewer=randomUUID(),reviewToken='synthetic-a4-'+randomUUID();
+ await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'a4-reviewer@example.invalid','A4 reviewer','ACTIVE')",[reviewer,ids.tenant]);
+ const issuer='https://seed.example.invalid',subject='a4-reviewer-'+reviewer;
+ await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,is_login_default)
+  values($1,$2,$3,$4,true)`,[issuer,subject,ids.tenant,reviewer]);
+ await new PgIdentityStore(db.runtime,db.oidc).createVerifiedSession(tokenHash(reviewToken),
+  {tenantId:ids.tenant,operatorId:reviewer},'synthetic-a4-csrf',{issuer,subject});
+ for(const [actor,kind,ops] of [
+  [scopedActor,'SUPPORT',['CREATE','READ','UPDATE']],
+  [scopedActor,'REGISTRY',['READ','CREATE']],
+  [reviewer,'SUPPORT',['READ']],
+  [reviewer,'REGISTRY',['READ','REVIEW','APPROVE']],
+ ] as const){
+  await db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE',$6,$7,'2026-11-01T00:00:00Z',$8)`,
+   [randomUUID(),ids.tenant,actor,ids.service,ids.contract,kind,ops,ids.operator]);
+ }
+ const baseline=await db.admin.query('select id,status from factact.work order by id');
+ page.on('dialog',d=>void d.accept());
+ await login(page);
+ const entry=page.getByRole('region',{name:'初期情報インポート'});
+ await entry.getByRole('button',{name:'初期情報インポート',exact:true}).click();
+ await entry.getByLabel('取込ファイル').setInputFiles(fileURLToPath(new URL('../fixtures/initial-import/organizations.csv',import.meta.url)));
+ await expect(entry.getByText('確認対象 4 行 / 入力エラー 0 行')).toBeVisible();
+ await entry.getByRole('button',{name:'表示中の企業を既存顧客と照合'}).click();
+ const rowA=entry.getByRole('row').filter({has:entry.getByLabel('2 行の確認')});
+ const rowC=entry.getByRole('row').filter({has:entry.getByLabel('5 行の確認')});
+ await entry.getByLabel('2 行の確認').selectOption('NEW');
+ await rowA.getByLabel('新規と判断する理由').fill('合成会員一覧で企業を確認');
+ await rowA.getByLabel('電話番号も未確認情報として追加').check();
+ await entry.getByLabel('3 行の確認').selectOption('HOLD');
+ await entry.getByLabel('4 行の確認').selectOption('HOLD');
+ await entry.getByLabel('5 行の確認').selectOption('NEW');
+ await rowC.getByLabel('新規と判断する理由').fill('合成会員一覧で企業を確認');
+ await entry.getByLabel('取込元資料名').fill('synthetic organizations.csv');
+ await entry.getByRole('button',{name:'表示中の 2 件を登録申請'}).click();
+ await expect(entry.getByText('申請を受け付けました。申請履歴で状態を確認してください。')).toBeVisible();
+ expect((await db.admin.query("select count(*)::int n from factact.organizations where name in ('株式会社ダミーA','株式会社ダミーC')")).rows[0].n).toBe(0);
+ const reviewContext=await browser.newContext();
+ try{
+  await reviewContext.addCookies([{name:'factact_session',value:reviewToken,url:origin,httpOnly:true}]);
+  const review=await reviewContext.newPage();
+  review.on('dialog',d=>void d.accept());
+  await review.goto(origin);
+  const queue=review.getByRole('region',{name:'初期情報の確認待ち'});
+  await queue.getByRole('button',{name:'確認する',exact:true}).click();
+  await expect(queue.getByRole('checkbox',{name:'内容を確認して一括確定の対象にする'})).toHaveCount(2);
+  await queue.getByRole('checkbox',{name:'すべて選択（表示中の確認待ち）'}).check();
+  await queue.getByLabel('選択した全件の採用・提供先確認の根拠').fill('合成資料の二社を独立確認');
+  await queue.getByRole('button',{name:'選択した 2 件を一括確定'}).click();
+  await expect(queue.getByText('2 件を確定しました。')).toBeVisible();
+ }finally{await reviewContext.close();}
+ const org=(await db.admin.query<{id:string}>("select id from factact.organizations where name='株式会社ダミーA'")).rows[0]!;
+ expect(org.id).toBeTruthy();
+ expect((await db.admin.query("select count(*)::int n from factact.organizations where name='株式会社ダミーB'")).rows[0].n).toBe(0);
+ expect((await db.admin.query('select normalized_phone,verification_state from factact.contact_points where organization_id=$1',[org.id])).rows)
+  .toEqual([{normalized_phone:'0300000000',verification_state:'UNVERIFIED'}]);
+ expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline.rows);
+ // Same browser session, simulated MOT/TEL URL expansion. Opening is read-only.
+ await page.goto(origin+'/support/cti?tel=03-0000-0000');
+ const lookup=page.getByRole('region',{name:'顧客検索と問い合わせ履歴'});
+ await expect(page.getByRole('region',{name:'電話着信'})).toContainText('0300000000');
+ await expect(page).toHaveURL(origin+'/support/cti');
+ await lookup.getByRole('button',{name:/株式会社ダミーA.*電話番号一致/}).click();
+ await expect(lookup.getByText('閲覧できる直近の対応はありません。')).toBeVisible();
+ expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline.rows);
+ await lookup.getByRole('button',{name:'新規対応',exact:true}).click();
+ const intake=page.getByRole('region',{name:'問い合わせ受付'});
+ const existing=intake.getByRole('region',{name:'登録済み問い合わせ者の受付'});
+ await expect(existing.getByLabel('所属・企業')).toHaveValue(org.id);
+ await existing.getByLabel('問い合わせ者',{exact:true}).selectOption('NEW');
+ await existing.getByLabel('新しい問い合わせ者のお名前').fill('A4合成担当者');
+ await existing.getByLabel('問い合わせ内容').fill('A4着信の合成相談');
+ await existing.getByRole('button',{name:'受付して対応を開始'}).click();
+ await expect(intake.getByText(/受付記録を作成しました。/)).toBeVisible();
+ const target=intake.getByRole('region',{name:'支援対象企業を確認'});
+ await target.getByLabel('実際の支援対象企業').selectOption(org.id);
+ await target.getByLabel('確認した内容・理由').fill('合成相談の支援対象を確認');
+ await target.getByLabel('上記の企業が今回の支援対象であると確認しました（会員資格の確認ではありません）').check();
+ await target.getByRole('button',{name:'支援対象の確認を記録'}).click();
+ await expect(target.getByText(/支援対象企業の確認記録を保存しました/)).toBeVisible();
+ const received=(await db.admin.query<{id:string}>('select id from factact.support_events where created_by_operator_id=$1',[scopedActor])).rows;
+ expect(received).toHaveLength(1);
+ const receivedId=received[0]!.id;
+ expect((await db.admin.query('select count(*)::int n from factact.organizations where id=$1',[org.id])).rows[0].n).toBe(1);
+ // Persist a synthetic public source using the existing store (not live Turnstile).
+ const publicStore=new PgPublicSupportReceiptStore(db.runtime);
+ const submissionId=randomUUID();
+ await publicStore.receive({tenantId:ids.tenant,serviceId:ids.service,privacyNoticeVersion:'synthetic-v1'},
+  {submissionId,company:'ダミーA株式会社',department:'合成',name:'A4合成担当者',email:'a4@example.invalid',
+   phone:'03-0000-0000',category:'PC',description:'A4 Web合成相談',privacyConsent:true});
+ await page.goto(origin);
+ const web=page.getByRole('region',{name:'Web問い合わせ受付'});
+ await web.getByRole('button',{name:'顧客照合へ'}).click();
+ await lookup.getByRole('button',{name:/株式会社ダミーA.*企業名一致.*電話番号一致/}).click();
+ await expect(lookup.getByRole('button',{name:/A4合成担当者さんからの問い合わせ/})).toBeVisible();
+ expect((await db.admin.query('select count(*)::int n from factact.support_events where id=$1',[receivedId])).rows[0].n).toBe(1);
+ expect((await db.admin.query('select count(*)::int n from factact.public_support_receipt_links l join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id where r.submission_id=$1',[submissionId])).rows[0].n).toBe(0);
+ expect((await db.admin.query('select id,status from factact.work where id=any($1::uuid[]) order by id',[baseline.rows.map(r=>r.id)])).rows).toEqual(baseline.rows);
 });
