@@ -79,7 +79,7 @@ export function InitialImportQueue({csrf,base,mode,revision}:{csrf:string;base:s
      onChange={e=>setSelected(old=>e.target.checked?[...new Set([...old,item.changeId])]:old.filter(id=>id!==item.changeId))}/>内容を確認して一括確定の対象にする</label>}
     {item.rejectionReason&&<p>差し戻し理由：{item.rejectionReason}</p>}
     <p>資料：{item.sourceLabel} / {item.row} 行</p><p>電話番号：{item.phone??'未入力'}（{item.addPhone?'未確認情報として追加':'追加しない'}）</p>
-    <p>{item.decision==='NEW'?'新規企業・サービス提供先登録':'既存企業を再利用：'+(item.existingName??'未確認')}</p><p>申請理由：{item.reason}</p>
+    <p>{item.decision==='NEW'?'新規企業・サービス提供先登録':(item.enrollNew?'既存企業を提供先に追加：':'既存企業を再利用：')+(item.existingName??'未確認')}</p><p>申請理由：{item.reason}</p>
     {mode==='REVIEW'&&page.canReview&&<><button type="button" className="secondary" disabled={busy} onClick={()=>{setReviewId(item.changeId);setSummary('');setReturnId(null);setReturnReason('');}}>登録内容を確認</button>
      {reviewId===item.changeId&&<form onSubmit={e=>{e.preventDefault();void confirm(item);}}>
       <label>資料の採用・提供先確認の根拠<textarea maxLength={1000} value={summary} disabled={busy} onChange={e=>setSummary(e.target.value)} required/></label>

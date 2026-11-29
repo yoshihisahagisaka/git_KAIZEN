@@ -167,7 +167,7 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
    phone:z.string().trim().min(1).max(80).refine(s=>clean(s)&&!!normalizePhone(s)).nullable(),
    existingId:z.uuid().nullable(),addPhone:z.boolean(),enrollNew:z.boolean(),
    reason:z.string().trim().min(1).max(1000).refine(clean),
-  }).refine(r=>r.enrollNew===(r.existingId===null)&&(!r.addPhone||r.phone!==null));
+  }).refine(r=>(r.existingId!==null||r.enrollNew)&&(!r.addPhone||r.phone!==null));
   const schema=z.strictObject({sourceLabel:z.string().trim().min(1).max(200).refine(clean),
    rows:z.array(rowSchema).min(1).max(10)}).refine(x=>
     new Set(x.rows.map(r=>r.row)).size===x.rows.length&&
