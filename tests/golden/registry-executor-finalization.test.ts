@@ -46,7 +46,7 @@ describe('G3 A2 Registry Executor atomic Finalization',()=>{
       count(*) filter(where relforcerowsecurity)::integer as forced
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='factact' and c.relkind='r'`)).rows)
-      .toEqual([{total:53,enabled:53,forced:53}]);
+      .toEqual([{total:54,enabled:54,forced:54}]);
 
     await expect(db.runtime.query(`update factact.people set display_name='forbidden'
       where id=$1`,[ids.person])).rejects.toMatchObject({code:'42501'});
