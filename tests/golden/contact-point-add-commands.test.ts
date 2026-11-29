@@ -140,3 +140,63 @@ describe('B2b-2 Contact Point management HTTP boundary',()=>{
   expect((await db.admin.query('select person_id,verification_state from factact.contact_points order by normalized_phone')).rows).toEqual([{person_id:person,verification_state:'UNVERIFIED'},{person_id:person,verification_state:'UNVERIFIED'}]);
  });
 });
+
+describe('B3a standalone affiliated Person adoption',()=>{
+ const proposePerson=async(name:string,options:{requestId?:string;organizationId?:string;email?:string|null;status?:string;distinct?:boolean;hash?:string}={})=>{
+  const {rows}=await withTenant(db.runtime,ids.tenant,c=>c.query<{id:string}>(
+   'select factact.affiliated_person_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) id',
+   [options.hash??pHash,options.requestId??randomUUID(),ids.service,options.organizationId??ids.organization,name,options.email??null,options.status??'ACTIVE',options.distinct??false,'合成資料','所属担当者追加']));
+  return rows[0]!.id;
+ };
+ const confirmPerson=async(changeId:string,hash=rHash,summary='独立した資料確認')=>{
+  const {rows}=await withTenant(db.runtime,ids.tenant,c=>c.query<{id:string}>('select factact.affiliated_person_confirm_session($1,$2,$3) id',[hash,changeId,summary]));
+  return rows[0]!.id;
+ };
+ it('creates multiple affiliated people without phone, Work, Service Recipient or login account; reuses existing contact addition',async()=>{
+  const requestId=randomUUID();
+  const baseline=(await db.admin.query('select count(*)::int n from factact.people')).rows[0].n;
+  const recipients=(await db.admin.query('select count(*)::int n from factact.service_recipients')).rows[0].n;
+  const operators=(await db.admin.query('select count(*)::int n from factact.operators')).rows[0].n;
+  const a=await proposePerson('合成担当者 A',{requestId});
+  expect(await proposePerson('合成担当者 A',{requestId})).toBe(a);
+  await expect(proposePerson('合成担当者 B',{requestId})).rejects.toMatchObject({code:'23505'});
+  const b=await proposePerson('合成担当者 B',{email:'B@example.invalid',status:'JOINING'});
+  expect((await db.admin.query('select count(*)::int n from factact.people')).rows[0].n).toBe(baseline);
+  await expect(confirmPerson(a,pHash)).rejects.toMatchObject({code:'42501'});
+  expect(await confirmPerson(a)).toBe(a);expect(await confirmPerson(a)).toBe(a);
+  await confirmPerson(b);
+  const created=(await db.admin.query("select id,organization_id,display_name,email,lifecycle_status from factact.people where display_name in ('合成担当者 A','合成担当者 B') order by display_name")).rows;
+  expect(created).toEqual([
+   expect.objectContaining({organization_id:ids.organization,display_name:'合成担当者 A',email:null,lifecycle_status:'ACTIVE'}),
+   expect.objectContaining({organization_id:ids.organization,display_name:'合成担当者 B',email:'b@example.invalid',lifecycle_status:'JOINING'}),
+  ]);
+  expect((await db.admin.query('select count(*)::int n from factact.contact_points')).rows[0].n).toBe(0);
+  expect((await db.admin.query('select count(*)::int n from factact.work')).rows[0].n).toBe(0);
+  expect((await db.admin.query('select count(*)::int n from factact.service_recipients')).rows[0].n).toBe(recipients);
+  expect((await db.admin.query('select count(*)::int n from factact.operators')).rows[0].n).toBe(operators);
+  const contact=await propose({person:created[0].id});await confirm(contact);
+  expect((await db.admin.query('select count(*)::int n from factact.contact_points where person_id=$1',[created[0].id])).rows[0].n).toBe(2);
+ });
+ it('checks same names at proposal and commit, allows confirmed distinct persons, does not silently merge',async()=>{
+  await expect(proposePerson('Ｓｙｎｔｈｅｔｉｃ　ｐｅｒｓｏｎ')).rejects.toMatchObject({code:'40001'});
+  const distinct=await proposePerson('Synthetic person',{distinct:true});
+  await confirmPerson(distinct);
+  expect((await db.admin.query("select count(*)::int n from factact.people where organization_id=$1 and display_name='Synthetic person'",[ids.organization])).rows[0].n).toBe(2);
+  const first=await proposePerson('合成競合');const second=await proposePerson('合成競合');
+  await confirmPerson(first);
+  await expect(confirmPerson(second)).rejects.toMatchObject({code:'40001'});
+  expect((await db.admin.query('select status from factact.changes where id=$1',[second])).rows).toEqual([{status:'PROPOSED'}]);
+ });
+ it('denies foreign scope, invalid data, revoked authority and runtime direct source access',async()=>{
+  await expect(proposePerson('合成',{organizationId:otherOrg})).rejects.toMatchObject({code:'42501'});
+  await expect(proposePerson('合成',{hash:rHash})).rejects.toMatchObject({code:'42501'});
+  await expect(proposePerson('合成',{status:'INACTIVE'})).rejects.toMatchObject({code:'22023'});
+  await expect(proposePerson('合成',{email:'invalid'})).rejects.toMatchObject({code:'22023'});
+  const change=await proposePerson('合成未確定');
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic' where id=$1",[proposerGrant,ids.operator]);
+  await expect(confirmPerson(change)).rejects.toMatchObject({code:'42501'});
+  await expect(db.runtime.query('select * from factact.affiliated_person_add_requests')).rejects.toMatchObject({code:'42501'});
+  expect((await withTenant(db.runtime,ids.tenant,c=>c.query('select id from factact.changes where id=$1',[change]))).rowCount).toBe(0);
+  expect((await db.admin.query("select count(*)::int n from factact.people where display_name='合成未確定'")).rows[0].n).toBe(0);
+ });
+});
