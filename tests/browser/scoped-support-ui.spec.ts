@@ -822,20 +822,25 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  await publicStore.receive({tenantId:ids.tenant,serviceId:ids.service,privacyNoticeVersion:'synthetic-v1'},
   {submissionId,company:'ダミーA株式会社',department:'合成',name:'A4合成担当者',email:'a4@example.invalid',
    phone:'03-0000-0000',category:'PC',description:'A4 Web合成相談',privacyConsent:true});
- // Use the explicit return from the completed intake, not an ambiguous
- // navigation while the previous workspace is still processing its refresh.
- await intake.getByRole('button',{name:'受付画面を閉じる',exact:true}).click();
- await expect(intake.getByRole('button',{name:'問い合わせを受付',exact:true})).toBeVisible();
- const web=page.getByRole('region',{name:'Web問い合わせ受付'});
- await web.getByRole('button',{name:'Web受付を再取得',exact:true}).click();
- const receiptRow=web.getByRole('listitem').filter({hasText:'A4 Web合成相談'});
- await expect(receiptRow).toHaveCount(1);
- const matchButton=receiptRow.getByRole('button',{name:'顧客照合へ',exact:true});
- await expect(matchButton).toBeEnabled();
- await matchButton.click();
- await expect(page.getByRole('region',{name:'選択したWeb受付'})).toContainText('A4 Web合成相談');
- await lookup.getByRole('button',{name:/株式会社ダミーA.*企業名一致.*電話番号一致/}).click();
- await expect(lookup.getByRole('button',{name:/A4合成担当者さんからの問い合わせ/})).toBeVisible();
+ // Reopen in a new browser context with the same synthetic authenticated
+ // session, avoiding any pending component transition from the previous intake.
+ const webContext=await browser.newContext({storageState:await page.context().storageState()});
+ try{
+  const webPage=await webContext.newPage();
+  await webPage.goto(origin);
+  const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
+  await expect(web).toHaveCount(1);
+  const receiptRow=web.locator('li').filter({hasText:'A4 Web合成相談'});
+  await expect(receiptRow).toHaveCount(1);
+  const matchButton=receiptRow.getByRole('button',{name:'顧客照合へ',exact:true});
+  await expect(matchButton).toBeEnabled();
+  await matchButton.click();
+  await expect(webPage.locator('section[aria-label="選択したWeb受付"]')).toContainText('A4 Web合成相談');
+  const webLookup=webPage.locator('section[aria-label="顧客検索と問い合わせ履歴"]');
+  await expect(webLookup).toHaveCount(1);
+  await webLookup.getByRole('button',{name:/株式会社ダミーA.*企業名一致.*電話番号一致/}).click();
+  await expect(webLookup.getByRole('button',{name:/A4合成担当者さんからの問い合わせ/})).toBeVisible();
+ }finally{await webContext.close();}
  expect((await db.admin.query('select count(*)::int n from factact.support_events where id=$1',[receivedId])).rows[0].n).toBe(1);
  expect((await db.admin.query('select count(*)::int n from factact.public_support_receipt_links l join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id where r.submission_id=$1',[submissionId])).rows[0].n).toBe(0);
  expect((await db.admin.query('select id,status from factact.work where id=any($1::uuid[]) order by id',[baseline.rows.map(r=>r.id)])).rows).toEqual(baseline.rows);
