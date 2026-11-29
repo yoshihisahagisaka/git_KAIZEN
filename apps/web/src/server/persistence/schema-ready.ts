@@ -34,6 +34,9 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.device_propose_observation_session(text,uuid,text)',
     'factact.device_confirm_observation_session(text,uuid,text)',
     'factact.device_pending_observation_reviews_session(text,integer,timestamp with time zone,uuid)',
+    'factact.initial_org_import_propose_session(text,uuid,uuid,uuid,text,integer,text,text,boolean,boolean,text)',
+    'factact.initial_org_import_confirm_session(text,uuid,text)',
+    'factact.initial_org_import_queue_session(text,uuid,text,integer,uuid)',
   ];
   const gate=await pool.query(`
     select name from unnest($1::text[]) as name
