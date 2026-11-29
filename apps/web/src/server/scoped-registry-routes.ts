@@ -1,3 +1,5 @@
+import type {ContactLifecycleInput,ContactLifecycleQueuePage} from '../../../../packages/application/src/contact-point-lifecycle-contract.js';
+import {normalizePhone} from '../../../../packages/domain/src/contact-match.js';
 import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../packages/application/src/affiliated-person-contract.js';
 import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../packages/application/src/contact-point-add-contract.js';
 import {planContactPointAddition} from '../../../../packages/application/src/contact-point-add-plan.js';
@@ -9,6 +11,9 @@ import type {ScopedContactPointPage,ScopedRegistryDeviceCursor,ScopedRegistryDev
 import type {RegistryEditCommands} from '../../../../packages/application/src/registry-edit-commands.js';
 
 export interface ScopedRegistryReader {
+ contactLifecycleQueue?(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<ContactLifecycleQueuePage>;
+ contactLifecyclePropose?(principal:ContactAddPrincipal,input:ContactLifecycleInput):Promise<string>;
+ contactLifecycleConfirm?(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>;
  affiliatedPersonQueue?(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<AffiliatedPersonQueuePage>;
  affiliatedPersonPropose?(principal:ContactAddPrincipal,input:AffiliatedPersonInput):Promise<string>;
  affiliatedPersonConfirm?(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>;
@@ -43,6 +48,27 @@ export function scopedRegistryRoutes(reader:ScopedRegistryReader,commands?:Regis
   };
   const clean=(s:string)=>!/[\u0000-\u001f\u007f-\u009f]/u.test(s);
   const reason=z.string().trim().min(1).max(1000).refine(clean);
+  if(reader.contactLifecycleQueue&&reader.contactLifecyclePropose&&reader.contactLifecycleConfirm){
+   router.get('/scoped/registry/contact-management/lifecycle/queue',async(req,res)=>{
+    const input=z.strictObject({serviceId:z.uuid(),organizationId:z.uuid(),mode:z.enum(['OWN','REVIEW']),
+     limit:z.coerce.number().int().min(1).max(20).default(20),cursor:z.uuid().optional()}).parse(req.query);
+    res.json({ok:true,data:await gate(()=>reader.contactLifecycleQueue!(principal(res.locals),input.serviceId,input.organizationId,input.mode,input.limit,input.cursor??null))});
+   });
+   router.post('/scoped/registry/contact-management/lifecycle/proposals',async(req,res)=>{
+    const input=z.strictObject({requestId:z.uuid(),serviceId:z.uuid(),organizationId:z.uuid(),contactId:z.uuid(),
+     operation:z.enum(['VERIFY','RETIRE','REINSTATE','REPLACE']),expectedRevision:z.number().int().min(0).max(2147483646),
+     evidenceAt:z.iso.datetime({offset:true}).nullable(),replacementPhone:z.string().min(1).max(80).refine(clean).refine(s=>!!normalizePhone(s)).nullable(),
+     sourceLabel:z.string().trim().min(1).max(200).refine(clean),reason}).refine(x=>
+      (x.operation==='VERIFY')===(x.evidenceAt!==null)&&(x.operation==='REPLACE')===(x.replacementPhone!==null)).parse(req.body);
+    const changeId=await gate(()=>reader.contactLifecyclePropose!(principal(res.locals),input));
+    res.status(202).json({ok:true,data:{changeId,status:'PROPOSED'}});
+   });
+   router.post('/scoped/registry/contact-management/lifecycle/changes/:changeId/confirm',async(req,res)=>{
+    const changeId=z.uuid().parse(req.params.changeId),input=z.strictObject({attestation:z.literal('REVIEWED_CONTACT_LIFECYCLE_V1'),summary:reason}).parse(req.body);
+    const id=await gate(()=>reader.contactLifecycleConfirm!(principal(res.locals),changeId,input.summary));
+    res.json({ok:true,data:{changeId:id,status:'COMMITTED'}});
+   });
+  }
   if(reader.affiliatedPersonQueue&&reader.affiliatedPersonPropose&&reader.affiliatedPersonConfirm){
    router.get('/scoped/registry/contact-management/people/queue',async(req,res)=>{
     const input=z.strictObject({serviceId:z.uuid(),organizationId:z.uuid(),mode:z.enum(['OWN','REVIEW']),
