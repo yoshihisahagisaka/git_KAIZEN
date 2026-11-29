@@ -11,6 +11,8 @@ import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSessio
 import {normalizeCompany,normalizePhone} from '../../../../packages/domain/src/contact-match.js';
 
 export interface ScopedSupportReader {
+ initialImportConfirmBatch?(principal:InitialImportSession,serviceId:string,changeIds:string[],summary:string):Promise<string[]>;
+ initialImportReturn?(principal:InitialImportSession,changeId:string,reason:string):Promise<string>;
  initialImportPropose?(principal:InitialImportSession,serviceId:string,sourceLabel:string,rows:InitialImportProposalRow[]):Promise<{row:number;changeId:string}[]>;
  initialImportQueue?(principal:InitialImportSession,serviceId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<InitialImportQueuePage>;
  initialImportConfirm?(principal:InitialImportSession,changeId:string,summary:string):Promise<string>;
@@ -182,6 +184,24 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
    const rows=await dbGate(()=>reader.initialImportPropose!(principal(res.locals),serviceId,input.sourceLabel,input.rows));
    res.status(202).json({ok:true,data:{rows}});
   });
+  if(reader.initialImportConfirmBatch){
+   router.post('/scoped/initial-import/services/:serviceId/confirm-batch',async(req,res)=>{
+    const serviceId=z.uuid().parse(req.params.serviceId),input=z.strictObject({
+     changeIds:z.array(z.uuid()).min(1).max(20).refine(ids=>new Set(ids).size===ids.length),
+     attestation:z.literal('REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1'),
+     summary:z.string().trim().min(1).max(1000).refine(clean),
+    }).parse(req.body);
+    const changeIds=await dbGate(()=>reader.initialImportConfirmBatch!(principal(res.locals),serviceId,input.changeIds,input.summary));
+    res.json({ok:true,data:{changeIds,status:'COMMITTED'}});
+   });
+  }
+  if(reader.initialImportReturn){
+   router.post('/scoped/initial-import/changes/:changeId/return',async(req,res)=>{
+    const changeId=z.uuid().parse(req.params.changeId),input=z.strictObject({reason:z.string().trim().min(1).max(1000).refine(clean)}).parse(req.body);
+    const id=await dbGate(()=>reader.initialImportReturn!(principal(res.locals),changeId,input.reason));
+    res.json({ok:true,data:{changeId:id,status:'REJECTED'}});
+   });
+  }
   router.post('/scoped/initial-import/changes/:changeId/confirm',async(req,res)=>{
    const changeId=z.uuid().parse(req.params.changeId),input=z.strictObject({
     attestation:z.literal('REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1'),
