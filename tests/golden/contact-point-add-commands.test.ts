@@ -200,3 +200,47 @@ describe('B3a standalone affiliated Person adoption',()=>{
   expect((await db.admin.query("select count(*)::int n from factact.people where display_name='合成未確定'")).rows[0].n).toBe(0);
  });
 });
+
+describe('B3b affiliated Person management HTTP boundary',()=>{
+ it('isolates source projections and completes distinct review without an inquiry',async()=>{
+  const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',databaseUrl:'postgresql://test',
+   oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,issuer:'https://accounts.google.com' as const,
+   clientId:'test',clientSecret:'test',redirectUri:'http://localhost:5173/auth/callback'};
+  const app=createApp(config,identity,{authorizationUrl:()=>'',verifyCallback:async()=>({issuer,subject:'unused'})},
+   pino({level:'silent'}),undefined,undefined,undefined,undefined,undefined,new PgScopedAccessReader(db.runtime));
+  const base='/api/scoped/registry/contact-management/people',pToken='contact-add-synthetic-proposer',rToken='contact-add-synthetic-reviewer';
+  const post=(path:string,token:string,body:object,csrf='csrf')=>request(app).post(base+path).set('Cookie','factact_session='+token)
+   .set('Origin',config.origin).set('x-csrf-token',csrf).send(body);
+  const queue=(token:string,mode:string,org=ids.organization)=>request(app).get(base+'/queue?serviceId='+ids.service+'&organizationId='+org+'&mode='+mode)
+   .set('Cookie','factact_session='+token);
+  const input={requestId:randomUUID(),serviceId:ids.service,organizationId:ids.organization,displayName:'合成担当者登録',
+   email:'synthetic-person@example.invalid',lifecycleStatus:'ACTIVE',distinctPersonConfirmed:false,sourceLabel:'合成資料',reason:'担当者追加'};
+  await request(app).post(base+'/proposals').send(input).expect(401);
+  await post('/proposals',pToken,input,'bad').expect(403);
+  await post('/proposals',pToken,{...input,organizationId:otherOrg}).expect(404);
+  await post('/proposals',rToken,input).expect(404);
+  await post('/proposals',pToken,{...input,actorId:proposer}).expect(400);
+  await post('/proposals',pToken,{...input,email:'not-email'}).expect(400);
+  await post('/proposals',pToken,{...input,displayName:'Synthetic person'}).expect(409);
+  const proposed=(await post('/proposals',pToken,input).expect(202)).body.data;
+  expect((await post('/proposals',pToken,input).expect(202)).body.data).toEqual(proposed);
+  expect((await queue(pToken,'OWN').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,status:'PROPOSED',displayName:input.displayName,personId:null})]);
+  expect((await queue(pToken,'REVIEW').expect(200)).body.data.items).toEqual([]);
+  expect((await queue(rToken,'OWN').expect(200)).body.data.items).toEqual([]);
+  expect((await queue(rToken,'REVIEW').expect(200)).body.data.items).toEqual([expect.objectContaining({changeId:proposed.changeId,email:input.email,personId:null})]);
+  await queue(rToken,'REVIEW',otherOrg).expect(404);
+  expect((await db.admin.query('select count(*)::int n from factact.people where display_name=$1',[input.displayName])).rows[0].n).toBe(0);
+  const confirmBody={attestation:'REVIEWED_AFFILIATED_PERSON_SOURCE_V1',summary:'独立資料確認'};
+  await post('/changes/'+proposed.changeId+'/confirm',pToken,confirmBody).expect(404);
+  await post('/changes/'+proposed.changeId+'/confirm',rToken,confirmBody).expect(200);
+  await post('/changes/'+proposed.changeId+'/confirm',rToken,confirmBody).expect(200);
+  expect((await queue(rToken,'REVIEW').expect(200)).body.data.items).toEqual([]);
+  const committed=(await queue(pToken,'OWN').expect(200)).body.data.items;
+  expect(committed).toEqual([expect.objectContaining({changeId:proposed.changeId,status:'COMMITTED',personId:expect.any(String)})]);
+  const personId=committed[0].personId;
+  expect((await db.admin.query('select organization_id,email,lifecycle_status from factact.people where id=$1',[personId])).rows).toEqual([{organization_id:ids.organization,email:input.email,lifecycle_status:'ACTIVE'}]);
+  expect((await db.admin.query('select count(*)::int n from factact.work')).rows[0].n).toBe(0);
+  const contact=await propose({person:personId});await confirm(contact);
+  expect((await db.admin.query('select count(*)::int n from factact.contact_points where person_id=$1',[personId])).rows[0].n).toBe(2);
+ });
+});
