@@ -1,3 +1,5 @@
+import {KnowledgeCapture} from './knowledge-capture.js';
+import {KnowledgeLibrary} from './knowledge-library.js';
 import {SupportReportExport} from './support-report-export.js';
 import {RelatedInquiries} from './related-inquiries.js';
 import {WorkPublicReceipts} from './work-public-receipts.js';
@@ -196,6 +198,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
  csrf:string;
  initialCti?:CtiReceptionHint|null;
 }) {
+  const [knowledgeRevision,setKnowledgeRevision]=useState(0);
   const [items,setItems]=useState<ScopedSupportWorkSummary[]>([]);
   const [serviceId,setServiceId]=useState('');
   const [listServiceId,setListServiceId]=useState<string|null>(null);
@@ -447,6 +450,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
        }}/>
       {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
       {serviceId&&<SupportReportExport key={'support-report:'+serviceId} csrf={csrf} serviceId={serviceId} disabled={contextLocked}/>}
+      {serviceId&&<KnowledgeLibrary key={'knowledge:'+serviceId} csrf={csrf} serviceId={serviceId} revision={knowledgeRevision} disabled={writeBusy}/>}
       <ContactManagement csrf={csrf} disabled={contextLocked}/>
       <ScopedRegistryReviewUI csrf={csrf}/>
       {error&&<p role="alert">{error}</p>}
@@ -580,6 +584,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
                       <button type="button" className="secondary" disabled={writeBusy} onClick={()=>{setCorrectionTarget(null);correctionRequestId.current=null;}}>キャンセル</button></div>
                   </form>
                 </section>}
+                <KnowledgeCapture key={'knowledge-capture:'+detail.workId} csrf={csrf} workId={detail.workId} entries={history.entries} disabled={writeBusy||detailBusy} onSaved={()=>setKnowledgeRevision(v=>v+1)}/>
                 <section aria-label="対応履歴" className="scoped-history">
                   <h3>対応履歴</h3>
                   {!history.entries.length&&<p>表示できる記録はまだありません。</p>}
