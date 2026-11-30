@@ -1748,7 +1748,7 @@ export class PgScopedAccessReader {
      select e.created_at as received_at,owner.display_name as owner_name,
       p.display_name as caller_name,caller_org.name as caller_organization,beneficiary_org.name as beneficiary_organization,
       obs.content_text as inquiry_text,response.notes->>'responseText' as latest_response,
-      w.closed_at,w.outcome,case when w.status='COMPLETED' then close.close_reason end as close_reason,
+      w.closed_at,w.outcome,case when w.status='COMPLETED' then close_decision.close_reason end as close_reason,
       escalation.description as latest_escalation
      from factact.work w
      join factact.support_events e on e.tenant_id=w.tenant_id and e.id=w.support_event_id
@@ -1765,7 +1765,7 @@ export class PgScopedAccessReader {
         and newer.kind='RESPONSE_CORRECTION' and newer.notes->>'supersedesRecordId'=r.id::text)
       order by r.revision desc limit 1) response on true
      left join lateral(select d.close_reason from factact.support_work_close_decisions d
-      where d.tenant_id=w.tenant_id and d.work_id=w.id order by d.close_sequence desc limit 1) close on true
+      where d.tenant_id=w.tenant_id and d.work_id=w.id order by d.close_sequence desc limit 1) close_decision on true
      left join lateral(select case when l.kind='ESCALATION_REQUESTED' then
         concat('依頼先：',l.command_payload->'input'->>'target',' / 依頼内容：',l.command_payload->'input'->>'requested',
         ' / 理由：',l.command_payload->'input'->>'reason')
