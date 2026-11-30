@@ -1029,7 +1029,7 @@ test('B5 CTI shared person phone hints require explicit selection and preserve m
  }
  for(const [object,ops] of [['SUPPORT',['CREATE','READ']],['REGISTRY',['READ']]] as const){
   await db.admin.query(`insert into factact.scoped_actor_grants(id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
-   values($1,$2,$3,$4,$5,'SERVICE',$6,$7,now()-interval '1 day',$8)`,[randomUUID(),ids.tenant,scopedActor,ids.service,ids.contract,object,ops,ids.operator]);
+   values($1,$2,$3,$4,$5,'SERVICE',$6,$7,'2026-11-01T00:00:00.000Z',$8)`,[randomUUID(),ids.tenant,scopedActor,ids.service,ids.contract,object,ops,ids.operator]);
  }
  const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
  await login(page);page.on('dialog',d=>void d.accept());
