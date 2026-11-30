@@ -1,3 +1,4 @@
+import type {KnowledgeDraft,KnowledgeReviewInput,KnowledgePage,KnowledgeMode,KnowledgeStatus} from '../../../../../packages/application/src/knowledge-workspace-contract.js';
 import {SUPPORT_REPORT_LIMIT,validSupportReportPeriod,type SupportReport,type SupportReportFilter,type SupportReportRow} from '../../../../../packages/application/src/support-report-contract.js';
 import type {ContactLifecycleInput,ContactLifecycleQueuePage} from '../../../../../packages/application/src/contact-point-lifecycle-contract.js';
 import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../../packages/application/src/affiliated-person-contract.js';
@@ -1700,6 +1701,147 @@ export class PgScopedAccessReader {
   * Reuse the existing Work authority kernel in one read-only tenant snapshot.
   * The original caller's current directory data needs independent Registry READ
   * on that same beneficiary; do not infer a historical name or phone. */
+
+ /** K1: explicit service-local Knowledge authority, independent of SUPPORT and PROCEDURE. */
+ private async knowledgeContext(db:PoolClient,tenantId:string,actorId:string,serviceId:string,at:string){
+  const {rows}=await db.query<{contract_id:string}>(`
+   select c.id as contract_id from factact.services s
+   join factact.tenants t on t.id=s.tenant_id and t.status='ACTIVE'
+   join factact.operators a on a.tenant_id=s.tenant_id and a.id=$2 and a.status='ACTIVE'
+    and a.read_authority_mode='SCOPED' and not a.request_portal_only
+   join factact.contract_profiles c on c.tenant_id=s.tenant_id and c.service_id=s.id and c.status='ACTIVE'
+    and c.effective_from<=$4::timestamptz and (c.effective_to is null or c.effective_to>$4::timestamptz)
+   where s.tenant_id=$1 and s.id=$3 and s.status='ACTIVE'`,[tenantId,actorId,serviceId,at]);
+  if(rows.length!==1)return null;
+  const target:ResolvedAccessTarget={tenantId,serviceId,contractProfileId:rows[0]!.contract_id,
+   scope:{kind:'SERVICE'},objectKind:'KNOWLEDGE',operation:'READ'};
+  if(!await this.authorizedInTransaction(db,actorId,target,at))return null;
+  const allowed=async(operation:'CREATE'|'REVIEW'|'APPROVE')=>this.authorizedInTransaction(db,actorId,{...target,operation},at);
+  const support=await this.authorizedInTransaction(db,actorId,{...target,objectKind:'SUPPORT',operation:'READ'},at);
+  return {contractId:target.contractProfileId,canCreate:support&&await allowed('CREATE'),canReview:support&&await allowed('REVIEW')&&await allowed('APPROVE'),support};
+ }
+ private async currentKnowledgeRecord(db:PoolClient,tenantId:string,workId:string,recordId:string){
+  const q=await db.query(`select 1 from factact.support_work_records r where r.tenant_id=$1 and r.work_id=$2 and r.id=$3
+   and r.kind in ('RESPONSE','RESPONSE_CORRECTION') and jsonb_typeof(r.notes->'responseText')='string'
+   and not exists(select 1 from factact.support_work_records n where n.tenant_id=r.tenant_id and n.work_id=r.work_id
+    and n.kind='RESPONSE_CORRECTION' and n.notes->>'supersedesRecordId'=r.id::text)`,[tenantId,workId,recordId]);
+  return q.rowCount===1;
+ }
+ async knowledgeWorkCapability(tenantId:string,actorId:string,workId:string){
+  const at=this.clock.now();
+  return withTenant(this.pool,tenantId,async db=>{
+   const w=await this.authorizedSupportWork(db,tenantId,actorId,workId,at);
+   if(!w)return null;
+   const ctx=await this.knowledgeContext(db,tenantId,actorId,w.service_id,at);
+   return {canCreate:!!ctx?.canCreate&&ctx.contractId===w.contract_profile_id};
+  },true);
+ }
+ async knowledgePropose(tenantId:string,actorId:string,workId:string,input:KnowledgeDraft){
+  const denied=()=>new DomainError('NOT_FOUND','ナレッジ候補を登録できません。',404);
+  const clean=(s:string,max:number)=>!!s.trim()&&s.length<=max&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(s);
+  if(![tenantId,actorId,workId,input.requestId,input.sourceRecordId].every(id=>z.uuid().safeParse(id).success)||!clean(input.title,200)||!clean(input.content,4000))
+   throw new DomainError('INVALID_INPUT','ナレッジ候補の内容を確認してください。',400);
+  return withTenant(this.pool,tenantId,async db=>{
+   await db.query('select factact.lock_scoped_actor_authority($1::uuid,$2::uuid)',[tenantId,actorId]);
+   await db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[tenantId+':knowledge:'+input.requestId]);
+   const at=this.clock.now(),w=await this.authorizedSupportWork(db,tenantId,actorId,workId,at,'READ',true);
+   if(!w||!w.confirmed_recipient_id)throw denied();
+   const ctx=await this.knowledgeContext(db,tenantId,actorId,w.service_id,at);
+   if(!ctx?.canCreate||ctx.contractId!==w.contract_profile_id)throw denied();
+   const existing=(await db.query<{source_work_id:string;source_record_id:string|null;source_beneficiary_id:string|null;created_by_operator_id:string;title:string;content_text:string}>(
+    'select source_work_id,source_record_id,source_beneficiary_id,created_by_operator_id,title,content_text from factact.knowledge_candidates where tenant_id=$1 and id=$2',[tenantId,input.requestId])).rows[0];
+   if(existing){
+    if(existing.source_work_id!==workId||existing.source_record_id!==input.sourceRecordId||existing.source_beneficiary_id!==w.confirmed_recipient_id||
+      existing.created_by_operator_id!==actorId||existing.title!==input.title.trim()||existing.content_text!==input.content.trim())
+     throw new DomainError('RETRY_CONFLICT','同じ登録番号の内容が異なります。',409);
+    return {id:input.requestId};
+   }
+   if(!await this.currentKnowledgeRecord(db,tenantId,workId,input.sourceRecordId))throw new DomainError('KNOWLEDGE_SOURCE_CHANGED','対応記録の最新版を確認してください。',409);
+   await db.query(`insert into factact.knowledge_candidates(id,tenant_id,source_work_id,source_record_id,source_beneficiary_id,title,content_text,status,topic,created_by_operator_id,created_at)
+    values($1,$2,$3,$4,$5,$6,$7,'CANDIDATE','GENERAL_SUPPORT',$8,$9)`,[input.requestId,tenantId,workId,input.sourceRecordId,w.confirmed_recipient_id,input.title.trim(),input.content.trim(),actorId,at]);
+   const finalAt=this.clock.now(),again=await this.knowledgeContext(db,tenantId,actorId,w.service_id,finalAt);
+   if(!again?.canCreate||again.contractId!==w.contract_profile_id||!await this.authorizedSupportWork(db,tenantId,actorId,workId,finalAt))throw denied();
+   await new PgSupportRepository(db,tenantId).audit({id:randomUUID(),tenantId,aggregateType:'SUPPORT_EVENT',aggregateId:w.support_event_id,
+    eventType:'SUPPORT_KNOWLEDGE_SAVED',actorOperatorId:actorId,occurredAt:at,metadataJson:{workId,knowledgeId:input.requestId,sourceRecordId:input.sourceRecordId}});
+   return {id:input.requestId};
+  });
+ }
+ async knowledgePage(tenantId:string,actorId:string,serviceId:string,mode:KnowledgeMode,q:string,cursor:string|null):Promise<KnowledgePage|null>{
+  const at=this.clock.now();
+  return withTenant(this.pool,tenantId,async db=>{
+   const ctx=await this.knowledgeContext(db,tenantId,actorId,serviceId,at);
+   if(!ctx||mode==='OWN'&&!ctx.support||mode==='REVIEW'&&!ctx.canReview)return null;
+   // Library only sees approved general text; pending/own histories require explicit SUPPORT service READ.
+   const {rows}=await db.query<{id:string;title:string;content_text:string;created_at:Date;source_work_id:string;source_record_id:string;created_by_operator_id:string;decision:KnowledgeStatus;reviewed_at:Date|null;reason:string|null}>(`
+    select k.id,k.title,k.content_text,k.created_at,k.source_work_id,k.source_record_id,k.created_by_operator_id,
+     coalesce(review.decision,'CANDIDATE') as decision,review.reviewed_at,review.reason
+    from factact.knowledge_candidates k
+    join factact.work w on w.tenant_id=k.tenant_id and w.id=k.source_work_id and w.lane='SUPPORT'
+    join lateral(select d.kind,d.service_recipient_id from factact.support_event_beneficiary_decisions d
+     where d.tenant_id=w.tenant_id and d.support_event_id=w.support_event_id order by d.revision desc limit 1) beneficiary
+      on beneficiary.kind='CONFIRMED' and beneficiary.service_recipient_id=k.source_beneficiary_id
+    join factact.service_recipients sr on sr.tenant_id=k.tenant_id and sr.id=k.source_beneficiary_id and sr.service_id=w.service_id
+     and sr.status='ACTIVE' and sr.recipient_type='ORGANIZATION'
+    join factact.organizations o on o.tenant_id=sr.tenant_id and o.id=sr.recipient_organization_id and o.status='ACTIVE'
+    left join lateral(select v.decision,v.reviewed_at,v.reason from factact.knowledge_candidate_reviews v where v.tenant_id=k.tenant_id and v.candidate_id=k.id
+      order by case when v.decision='RETIRED' then 1 else 0 end desc,v.reviewed_at desc,v.id desc limit 1) review on true
+    where k.tenant_id=$1 and w.service_id=$2 and w.contract_profile_id=$3 and k.source_record_id is not null
+     and not exists(select 1 from factact.support_event_beneficiary_decisions prior where prior.tenant_id=w.tenant_id and prior.support_event_id=w.support_event_id
+      and prior.kind='CONFIRMED' and prior.service_recipient_id is distinct from beneficiary.service_recipient_id)
+     and (($4='OWN' and k.created_by_operator_id=$5) or ($4='REVIEW' and k.created_by_operator_id<>$5 and review.decision is null)
+      or ($4='APPROVED' and review.decision='APPROVED' and not exists(select 1 from factact.support_work_records n
+       where n.tenant_id=k.tenant_id and n.work_id=k.source_work_id and n.kind='RESPONSE_CORRECTION' and n.notes->>'supersedesRecordId'=k.source_record_id::text)))
+     and ($6::uuid is null or k.id>$6)
+     and (strpos(lower(k.title),lower($7))>0 or strpos(lower(k.content_text),lower($7))>0 or $7='')
+    order by k.id limit 21`,[tenantId,serviceId,ctx.contractId,mode,actorId,cursor,q.trim()]);
+   const items=rows.slice(0,20).map(r=>({id:r.id,title:r.title,content:r.content_text,status:r.decision,createdAt:r.created_at.toISOString(),
+    reviewedAt:r.reviewed_at?.toISOString()??null,reviewReason:mode==='APPROVED'?null:r.reason,
+    sourceWorkId:mode==='APPROVED'?null:r.source_work_id,sourceRecordId:mode==='APPROVED'?null:r.source_record_id,
+    canReview:mode==='REVIEW'&&ctx.canReview,canRetire:mode==='APPROVED'&&ctx.canReview}));
+   return {items,nextCursor:rows.length>20?items.at(-1)?.id??null:null,canReview:ctx.canReview};
+  },true);
+ }
+ async knowledgeReview(tenantId:string,actorId:string,candidateId:string,input:KnowledgeReviewInput){
+  const denied=()=>new DomainError('NOT_FOUND','ナレッジを確認できません。',404);
+  if(![tenantId,actorId,candidateId,input.requestId].every(id=>z.uuid().safeParse(id).success)||!input.reason.trim()||input.reason.length>1000||!['APPROVED','REJECTED','RETIRED'].includes(input.decision)||input.decision==='APPROVED'&&!input.safeForService)
+   throw new DomainError('INVALID_INPUT','確認内容・理由を入力してください。',400);
+  return withTenant(this.pool,tenantId,async db=>{
+   const candidate=(await db.query<{source_work_id:string;source_record_id:string;source_beneficiary_id:string;created_by_operator_id:string}>(
+    'select source_work_id,source_record_id,source_beneficiary_id,created_by_operator_id from factact.knowledge_candidates where tenant_id=$1 and id=$2 and source_record_id is not null',[tenantId,candidateId])).rows[0];
+   if(!candidate)throw denied();
+   for(const id of [...new Set([actorId,candidate.created_by_operator_id])].sort())await db.query('select factact.lock_scoped_actor_authority($1::uuid,$2::uuid)',[tenantId,id]);
+   await db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[tenantId+':knowledge:'+candidateId]);
+   const at=this.clock.now(),w=await this.authorizedSupportWork(db,tenantId,actorId,candidate.source_work_id,at,'READ',true);
+   if(!w||w.confirmed_recipient_id!==candidate.source_beneficiary_id)throw denied();
+   const ctx=await this.knowledgeContext(db,tenantId,actorId,w.service_id,at);
+   if(!ctx?.canReview||ctx.contractId!==w.contract_profile_id||input.decision!=='RETIRED'&&candidate.created_by_operator_id===actorId)throw denied();
+   const existing=(await db.query<{candidate_id:string;reviewer_operator_id:string;decision:string;reason:string}>('select candidate_id,reviewer_operator_id,decision,reason from factact.knowledge_candidate_reviews where tenant_id=$1 and id=$2',[tenantId,input.requestId])).rows[0];
+   if(existing){
+    if(existing.candidate_id!==candidateId||existing.reviewer_operator_id!==actorId||existing.decision!==input.decision||existing.reason!==input.reason.trim())throw new DomainError('RETRY_CONFLICT','同じ確認番号の内容が異なります。',409);
+    return {id:candidateId,decision:input.decision};
+   }
+   const reviews=(await db.query<{decision:string}>('select decision from factact.knowledge_candidate_reviews where tenant_id=$1 and candidate_id=$2',[tenantId,candidateId])).rows;
+   if(input.decision==='RETIRED'?(!reviews.some(r=>r.decision==='APPROVED')||reviews.some(r=>r.decision==='RETIRED')):reviews.length!==0)
+    throw new DomainError('KNOWLEDGE_STATE_CHANGED','ナレッジの確認状態が変わりました。',409);
+   if(input.decision==='APPROVED'){
+    const proposer=await this.knowledgeContext(db,tenantId,candidate.created_by_operator_id,w.service_id,at);
+    if(!proposer?.canCreate||proposer.contractId!==w.contract_profile_id||!await this.authorizedSupportWork(db,tenantId,candidate.created_by_operator_id,w.work_id,at))throw denied();
+    if(!await this.currentKnowledgeRecord(db,tenantId,w.work_id,candidate.source_record_id))throw new DomainError('KNOWLEDGE_SOURCE_CHANGED','対応記録の最新版を確認してください。',409);
+   }
+   await db.query('insert into factact.knowledge_candidate_reviews(id,tenant_id,candidate_id,reviewer_operator_id,decision,reason,reviewed_at) values($1,$2,$3,$4,$5,$6,$7)',
+    [input.requestId,tenantId,candidateId,actorId,input.decision,input.reason.trim(),at]);
+   const finalAt=this.clock.now(),again=await this.knowledgeContext(db,tenantId,actorId,w.service_id,finalAt);
+   if(!again?.canReview||again.contractId!==w.contract_profile_id||!await this.authorizedSupportWork(db,tenantId,actorId,w.work_id,finalAt))throw denied();
+   if(input.decision==='APPROVED'){
+    const proposer=await this.knowledgeContext(db,tenantId,candidate.created_by_operator_id,w.service_id,finalAt);
+    if(!proposer?.canCreate||proposer.contractId!==w.contract_profile_id||!await this.authorizedSupportWork(db,tenantId,candidate.created_by_operator_id,w.work_id,finalAt))throw denied();
+   }
+   await new PgSupportRepository(db,tenantId).audit({id:randomUUID(),tenantId,aggregateType:'SUPPORT_EVENT',aggregateId:w.support_event_id,
+    eventType:'SUPPORT_KNOWLEDGE_SAVED',actorOperatorId:actorId,occurredAt:at,metadataJson:{knowledgeId:candidateId,reviewId:input.requestId,decision:input.decision}});
+   return {id:candidateId,decision:input.decision};
+  });
+ }
+
  async supportReport(tenantId:string,actorId:string,filter:SupportReportFilter):Promise<SupportReport|null>{
   if(![tenantId,actorId,filter.serviceId].every(id=>z.uuid().safeParse(id).success)||
    !validSupportReportPeriod(filter.receivedFrom,filter.receivedUntil))

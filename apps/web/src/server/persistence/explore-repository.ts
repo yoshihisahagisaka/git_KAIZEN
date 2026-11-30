@@ -54,6 +54,6 @@ class PgExploreSearchRepository implements ExploreSearchRepository {
       least(case when lower(title)=lower($1) then 0 when strpos(lower(title),lower($1))=1 then 1 when strpos(lower(title),lower($1))>0 then 2 else 3 end,
             case when lower(content_text)=lower($1) then 0 when strpos(lower(content_text),lower($1))=1 then 1 when strpos(lower(content_text),lower($1))>0 then 2 else 3 end,
             case when lower(topic)=lower($1) then 0 when strpos(lower(topic),lower($1))=1 then 1 when strpos(lower(topic),lower($1))>0 then 2 else 3 end) as "matchRank"
-      from factact.knowledge_candidates where strpos(lower(title),lower($1))>0 or strpos(lower(content_text),lower($1))>0 or strpos(lower(topic),lower($1))>0
+      from factact.knowledge_candidates where source_record_id is null and (strpos(lower(title),lower($1))>0 or strpos(lower(content_text),lower($1))>0 or strpos(lower(topic),lower($1))>0)
       order by "matchRank",lower(title),id limit $2`,[query,limit]); }
 }

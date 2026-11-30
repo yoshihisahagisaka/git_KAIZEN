@@ -145,8 +145,8 @@ export class PgSupportRepository implements SupportRepository {
  decision(id:string){return this.one<SupportDecision>('select * from factact.support_decisions where work_id=$1',[id]);}
  evidence(id:string){return this.one<DiagnosticEvidence>("select * from factact.evidence where evidence_type='DIAGNOSTIC' and id=$1",[id]);}
  async insertResolution(e:DiagnosticEvidence,a:Action,d:SupportDecision){await this.insert('evidence',e);await this.insert('actions',{...a,actionType:'INVESTIGATE_GUIDE',status:'COMPLETED',inputJson:{decisionMode:d.mode,evidenceId:e.id}});await this.insert('support_decisions',d);}
- knowledge(id:string){return this.one<KnowledgeCandidate>('select * from factact.knowledge_candidates where source_work_id=$1',[id]);}
- candidates(serviceId:string){return this.many<KnowledgeCandidate>("select k.* from factact.knowledge_candidates k join factact.work w on w.id=k.source_work_id and w.tenant_id=k.tenant_id where w.service_id=$1 order by k.created_at desc,k.id",[serviceId]);}
+ knowledge(id:string){return this.one<KnowledgeCandidate>('select id,tenant_id,source_work_id,source_decision_id,source_evidence_id,title,content_text,status,topic,created_by_operator_id,created_at from factact.knowledge_candidates where source_work_id=$1 and source_record_id is null',[id]);}
+ candidates(serviceId:string){return this.many<KnowledgeCandidate>("select k.id,k.tenant_id,k.source_work_id,k.source_decision_id,k.source_evidence_id,k.title,k.content_text,k.status,k.topic,k.created_by_operator_id,k.created_at from factact.knowledge_candidates k join factact.work w on w.id=k.source_work_id and w.tenant_id=k.tenant_id where w.service_id=$1 and k.source_record_id is null order by k.created_at desc,k.id",[serviceId]);}
  insertKnowledge(k:KnowledgeCandidate){return this.insert('knowledge_candidates',k);}
  audit(e:SupportAudit){return this.insert('audit_events',e);}
 }
