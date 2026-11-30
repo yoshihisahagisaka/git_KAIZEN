@@ -49,7 +49,7 @@ function zip(entries:readonly (readonly [string,string])[]):Buffer{
 export function buildSupportReportXlsx(report:SupportReport):Buffer{
  if(report.rows.length>SUPPORT_REPORT_LIMIT)throw new RangeError('Report row limit');
  const rows=[SUPPORT_REPORT_HEADERS,...report.rows.map(r=>[
-  r.inquiryId,r.workId,jst(r.receivedAt),r.ownerName,r.intakeChannel?channel[r.intakeChannel]:'',r.callerPhone??'',r.intakeCategory?category[r.intakeCategory]:'',r.callerOrganization??'',r.callerName??'',r.beneficiaryOrganization??'',
+  r.inquiryId,r.workId,jst(r.receivedAt),r.ownerName,r.intakeChannel?channel[r.intakeChannel]:'',r.callerPhone??'',r.intakeCategory?(category[r.intakeCategory]??r.intakeCategory):'',r.callerOrganization??'',r.callerName??'',r.beneficiaryOrganization??'',
   r.webReportedPhone??'',r.webReportedCategory?category[r.webReportedCategory]??r.webReportedCategory:'',
   r.inquiryText,r.latestResponse??'',status[r.status]+(r.waiting?'（回答・対応待ち）':''),
   r.nextAction,jst(r.followUpAt),r.latestEscalation??'',jst(r.completedAt),
