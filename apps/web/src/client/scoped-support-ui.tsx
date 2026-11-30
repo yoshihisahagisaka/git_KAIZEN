@@ -1,3 +1,4 @@
+import {SupportReportExport} from './support-report-export.js';
 import {RelatedInquiries} from './related-inquiries.js';
 import {WorkPublicReceipts} from './work-public-receipts.js';
 import {useCallback,useEffect,useRef,useState} from 'react';
@@ -445,6 +446,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
         selectWork(id);setReceptionWork(id);return true;
        }}/>
       {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
+      {serviceId&&<SupportReportExport key={'support-report:'+serviceId} csrf={csrf} serviceId={serviceId} disabled={contextLocked}/>}
       <ContactManagement csrf={csrf} disabled={contextLocked}/>
       <ScopedRegistryReviewUI csrf={csrf}/>
       {error&&<p role="alert">{error}</p>}

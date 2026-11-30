@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {inflateRawSync} from 'node:zlib';
 import {afterAll,beforeAll,beforeEach,describe,expect,it} from 'vitest';
 import request from 'supertest';
 import pino from 'pino';
@@ -1241,5 +1242,39 @@ describe('C1 service SUPPORT report source projection',()=>{
   expect((await reader.supportReport(ids.tenant,scopedActor,filter))?.rows.find(r=>r.workId===workA)).toMatchObject({webReportedPhone:null,webReportedCategory:null});
   await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=$2,revoked_by_operator_id=$3,revocation_reason='report revoke' where id=$1",[serviceGrant,now,ids.operator]);
   expect(await reader.supportReport(ids.tenant,scopedActor,filter)).toBeNull();
+ });
+});
+
+describe('C2 authenticated XLSX export',()=>{
+ const filter={serviceId:ids.service,receivedFrom:'2026-11-01T00:00:00Z',receivedUntil:'2026-12-01T00:00:00Z'};
+ const send=(input:object,csrf='csrf')=>request(app).post('/api/scoped/support-report/xlsx').set('Cookie',sessionCookie)
+  .set('Origin',config.origin).set('x-csrf-token',csrf).send(input);
+ it('requires current service READ and CSRF, returns an actual Excel package without cache',async()=>{
+  await request(app).post('/api/scoped/support-report/xlsx').send(filter).expect(401);
+  await send(filter,'bad').expect(403);await send(filter).expect(404);
+  await grant('SERVICE_RECIPIENT',recipientA);await send(filter).expect(404);
+  const g=await grant('SERVICE');
+  await send({...filter,actorId:scopedActor}).expect(400);
+  await send({...filter,receivedUntil:'2027-01-01T00:00:00Z'}).expect(400);
+  await recordResponse(workA,'=HYPERLINK("https://example.invalid","test")');
+  const result=await send(filter).buffer(true).parse((res,callback)=>{
+   const chunks:Buffer[]=[];res.on('data',c=>chunks.push(Buffer.from(c)));res.on('end',()=>callback(null,Buffer.concat(chunks)));res.on('error',callback);
+  }).expect(200);
+  expect(result.headers['content-type']).toContain('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  expect(result.headers['cache-control']).toContain('no-store');
+  expect(result.headers['content-disposition']).toContain('attachment');
+  const file:Buffer=result.body;expect(file.readUInt32LE(0)).toBe(0x04034b50);
+  const entries=new Map<string,string>();
+  for(let off=0;file.readUInt32LE(off)===0x04034b50;){
+   const size=file.readUInt32LE(off+18),nameLength=file.readUInt16LE(off+26),extra=file.readUInt16LE(off+28);
+   const name=file.subarray(off+30,off+30+nameLength).toString();const start=off+30+nameLength+extra;
+   entries.set(name,inflateRawSync(file.subarray(start,start+size)).toString());off=start+size;
+  }
+  const sheet=entries.get('xl/worksheets/sheet1.xml')!;
+  expect(sheet).toContain('A customer detail');expect(sheet).toContain('=HYPERLINK(&quot;https://example.invalid&quot;,&quot;test&quot;)');
+  expect(sheet).not.toMatch(/<f(?:\s|>)/);expect(sheet).not.toContain('Example株式会社');
+  expect(entries.get('xl/worksheets/sheet2.xml')).toContain('発信番号');
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=$2,revoked_by_operator_id=$3,revocation_reason='report revoke' where id=$1",[g,now,ids.operator]);
+  await send(filter).expect(404);
  });
 });

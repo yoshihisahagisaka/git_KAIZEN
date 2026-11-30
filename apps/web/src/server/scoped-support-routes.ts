@@ -1,3 +1,5 @@
+import {validSupportReportPeriod,type SupportReport,type SupportReportFilter} from '../../../../packages/application/src/support-report-contract.js';
+import {buildSupportReportXlsx,SUPPORT_REPORT_MIME} from './support-report-xlsx.js';
 import type {PublicReceiptView} from './persistence/scoped-access-reader.js';
 import type {MemberCandidate,PersonPhoneCandidates} from '../../../../packages/domain/src/contact-match.js';
 import {Router} from 'express';
@@ -11,6 +13,7 @@ import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSessio
 import {normalizeCompany,normalizePhone} from '../../../../packages/domain/src/contact-match.js';
 
 export interface ScopedSupportReader {
+ supportReport?(tenantId:string,actorId:string,filter:SupportReportFilter):Promise<SupportReport|null>;
  initialImportConfirmBatch?(principal:InitialImportSession,serviceId:string,changeIds:string[],summary:string):Promise<string[]>;
  initialImportReturn?(principal:InitialImportSession,changeId:string,reason:string):Promise<string>;
  initialImportPropose?(principal:InitialImportSession,serviceId:string,sourceLabel:string,rows:InitialImportProposalRow[]):Promise<{row:number;changeId:string}[]>;
@@ -46,6 +49,22 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
  writer?:Pick<SupportCommands,'recordScopedSupportResponse'|'correctScopedSupportResponse'|'recordScopedNewCallerIntake'>&
   Partial<Pick<SupportCommands,'recordScopedIntakeBeneficiary'|'recordScopedExistingCallerIntake'|'recordScopedNewCallerInOrganization'|'evaluateScopedReceivedEvent'|'closeScopedSupportWork'|'reopenScopedSupportWork'|'transferScopedSupportOwner'|'recordScopedEscalation'>>){
  const router=Router();
+ if(reader.supportReport){
+  router.post('/scoped/support-report/xlsx',async(req,res)=>{
+   const input=z.strictObject({serviceId:z.uuid(),receivedFrom:z.iso.datetime({offset:true}),receivedUntil:z.iso.datetime({offset:true})})
+    .refine(x=>validSupportReportPeriod(x.receivedFrom,x.receivedUntil)).parse(req.body);
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   const report=found(await reader.supportReport!(actor.tenantId,actor.id,input));
+   let file:Buffer;
+   try{file=buildSupportReportXlsx(report);}catch(error){
+    if(error instanceof RangeError)throw new DomainError('REPORT_LIMIT','出力サイズが上限を超えました。期間を短くしてください。',409);
+    throw error;
+   }
+   res.set({'Cache-Control':'no-store','Content-Type':SUPPORT_REPORT_MIME,
+    'Content-Disposition':'attachment; filename="factact-support-report.xlsx"','X-Content-Type-Options':'nosniff'});
+   res.send(file);
+  });
+ }
  const listInput=z.strictObject({limit:z.coerce.number().int().min(1).max(50).default(20),
   cursor:z.string().max(300).optional(),serviceId:z.uuid().optional()});
  const cursorInput=z.strictObject({updatedAt:z.string().datetime({offset:true}),workId:z.uuid()});
