@@ -6,7 +6,7 @@ const report:SupportReport={serviceId:'synthetic-service',receivedFrom:'2026-11-
  inquiryId:'synthetic-event',workId:'synthetic-work',receivedAt:'2026-11-02T03:04:05Z',ownerName:'担当者',callerName:'顧客',
  callerOrganization:'合成会社',beneficiaryOrganization:'合成会社',callerPhone:'09000000001',intakeChannel:'PHONE',intakeCategory:'NETWORK',webReportedPhone:'03-0000-0000',webReportedCategory:'PC',
  inquiryText:'=1+1 & <test> _x000A_',latestResponse:'@SUM(1,2)',status:'IN_PROGRESS',waiting:false,
- nextAction:'確認',followUpAt:null,latestEscalation:null,completedAt:null,completionOutcome:null,completionReason:null,
+ triageAt:null,triageReason:null,nextAction:'確認',followUpAt:null,latestEscalation:null,completedAt:null,completionOutcome:null,completionReason:null,
 }]};
 function unpack(buf:Buffer){
  const files=new Map<string,string>();let off=0;
@@ -31,12 +31,12 @@ describe('bounded SUPPORT workbook',()=>{
   expect(sheet).toContain('=1+1 &amp; &lt;test&gt; _x005F_x000A_');
   expect(sheet).toContain('@SUM(1,2)');expect(sheet).toContain('t="inlineStr"');
   expect(sheet).not.toMatch(/<f(?:\s|>)/);
-  expect(sheet).toContain('<autoFilter ref="A1:U2"/>');
+  expect(sheet).toContain('<autoFilter ref="A1:W2"/>');
   expect(f.get('xl/worksheets/sheet2.xml')).toContain('受付原本に未保存');
  });
  it('returns a valid empty report and rejects oversized cells and rows',()=>{
   const f=unpack(buildSupportReportXlsx({...report,rows:[]}));
-  expect(f.get('xl/worksheets/sheet1.xml')).toContain('A1:U1');
+  expect(f.get('xl/worksheets/sheet1.xml')).toContain('A1:W1');
   expect(()=>buildSupportReportXlsx({...report,rows:Array.from({length:501},()=>report.rows[0]!)})).toThrow(RangeError);
   expect(()=>buildSupportReportXlsx({...report,rows:[{...report.rows[0]!,inquiryText:'a'.repeat(32768)}]})).toThrow(RangeError);
  });
