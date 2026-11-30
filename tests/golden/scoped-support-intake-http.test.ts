@@ -520,3 +520,61 @@ describe('initial import organization lookup is read-only and independently auth
   await lookup(input).expect(404);
  });
 });
+
+describe('C3 immutable reception metadata',()=>{
+ it('normalizes observed caller phone, preserves explicit category, and rejects changed replay without Contact Point creation',async()=>{
+  await grant();await operationGrant('UPDATE');await operationGrant('READ');await operationGrant('READ','REGISTRY');
+  const input={...intake(),intakeMetadata:{channel:'PHONE',callerPhone:'+81 90 0000 0012',category:'NETWORK'}};
+  const result=(await post(input).expect(201)).body.data;
+  expect((await post({...input,intakeMetadata:{...input.intakeMetadata,callerPhone:'090-0000-0012'}}).expect(201)).body.data).toEqual(result);
+  await post({...input,intakeMetadata:{...input.intakeMetadata,callerPhone:'090-0000-0013'}}).expect(409);
+  await post({...input,intakeMetadata:{...input.intakeMetadata,category:'PC'}}).expect(409);
+  await post(intake(input.requestId)).expect(409);
+  const fields=(await db.admin.query('select intake_channel,intake_caller_phone,intake_category from factact.support_events where id=$1',[result.eventId])).rows;
+  expect(fields).toEqual([{intake_channel:'PHONE',intake_caller_phone:'09000000012',intake_category:'NETWORK'}]);
+  await expect(db.admin.query("update factact.support_events set intake_category='PC' where id=$1",[result.eventId])).rejects.toMatchObject({code:'55000'});
+  expect((await db.admin.query('select count(*)::int n from factact.contact_points')).rows[0].n).toBe(0);
+  const own=(await getBeneficiary(result.eventId).expect(200)).body.data;
+  await postBeneficiary(result.eventId,{requestId:randomUUID(),serviceId:ids.service,expectedRevision:0,
+   kind:'CONFIRMED',organizationId:own.callerOrganizationId,humanConfirmed:true,reason:'合成支援対象確認'}).expect(200);
+  const reader=new PgScopedAccessReader(db.runtime,{now:()=> '2026-11-25T01:00:00.000Z'});
+  const report=await reader.supportReport(ids.tenant,tenantActor,{serviceId:ids.service,receivedFrom:'2026-11-01T00:00:00Z',receivedUntil:'2026-12-01T00:00:00Z'});
+  expect(report?.rows).toEqual([expect.objectContaining({inquiryId:result.eventId,callerPhone:'09000000012',intakeChannel:'PHONE',intakeCategory:'NETWORK',webReportedPhone:null,webReportedCategory:null})]);
+ });
+ it('rejects invalid metadata and Web channel without an actual linked receipt; permits unknown phone and legacy absence',async()=>{
+  await grant();
+  for(const intakeMetadata of [
+   {channel:'PHONE',callerPhone:'invalid',category:null},
+   {channel:'OTHER',callerPhone:'09000000012',category:null},
+   {channel:'PHONE',callerPhone:'090\n00000012',category:null},
+   {channel:'WEB',callerPhone:null,category:'PC'},
+   {channel:'PHONE',callerPhone:null,category:'UNSUPPORTED'},
+   {channel:'PHONE',callerPhone:null,category:null,verified:true},
+  ])await post({...intake(),intakeMetadata}).expect(400);
+  expect((await db.admin.query('select count(*)::int n from factact.support_events')).rows[0].n).toBe(0);
+  const unknown=(await post({...intake(),decision:'DEFERRED',reason:'',intakeMetadata:{channel:'PHONE',callerPhone:null,category:null}}).expect(201)).body.data;
+  expect(unknown.workId).toBeNull();
+  expect((await db.admin.query('select intake_channel,intake_caller_phone,intake_category from factact.support_events where id=$1',[unknown.eventId])).rows)
+   .toEqual([{intake_channel:'PHONE',intake_caller_phone:null,intake_category:null}]);
+  const legacyInput=intake();legacyInput.caller.organizationName='旧受付の合成会社';
+  const legacy=(await post(legacyInput).expect(201)).body.data;
+  expect((await db.admin.query('select intake_channel,intake_caller_phone,intake_category from factact.support_events where id=$1',[legacy.eventId])).rows)
+   .toEqual([{intake_channel:null,intake_caller_phone:null,intake_category:null}]);
+ });
+ it('stores explicitly selected Web category separately from immutable public reported phone and classification',async()=>{
+  await grant();await operationGrant('READ');await operationGrant('UPDATE');
+  const receipt=randomUUID();
+  await db.admin.query(`insert into factact.public_support_receipts(id,tenant_id,service_id,submission_id,company_name,department,contact_name,email,phone,category,description,privacy_notice_version)
+   values($1,$2,$3,$4,'合成Web会社','','合成Web担当','web@example.invalid','03-0000-0012','PC','原本','v1')`,[receipt,ids.tenant,ids.service,randomUUID()]);
+  const input={...intake(),webReceiptId:receipt,intakeMetadata:{channel:'WEB',callerPhone:null,category:'NETWORK'}};
+  await post({...input,intakeMetadata:{channel:'PHONE',callerPhone:null,category:null}}).expect(400);
+  const result=(await post(input).expect(201)).body.data;
+  const own=(await getBeneficiary(result.eventId).expect(200)).body.data;
+  await postBeneficiary(result.eventId,{requestId:randomUUID(),serviceId:ids.service,expectedRevision:0,
+   kind:'CONFIRMED',organizationId:own.callerOrganizationId,humanConfirmed:true,reason:'合成支援対象確認'}).expect(200);
+  const reader=new PgScopedAccessReader(db.runtime,{now:()=> '2026-11-25T01:00:00.000Z'});
+  const report=await reader.supportReport(ids.tenant,tenantActor,{serviceId:ids.service,receivedFrom:'2026-11-01T00:00:00Z',receivedUntil:'2026-12-01T00:00:00Z'});
+  expect(report?.rows).toEqual([expect.objectContaining({inquiryId:result.eventId,callerPhone:null,intakeChannel:'WEB',intakeCategory:'NETWORK',webReportedPhone:'03-0000-0012',webReportedCategory:'PC'})]);
+  expect((await db.admin.query('select phone,category from factact.public_support_receipts where id=$1',[receipt])).rows).toEqual([{phone:'03-0000-0012',category:'PC'}]);
+ });
+});

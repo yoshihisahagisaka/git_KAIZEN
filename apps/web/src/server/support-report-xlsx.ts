@@ -10,7 +10,7 @@ export const SUPPORT_REPORT_HEADERS=['問い合わせID','Work ID','受付日時
 const widths=[38,38,23,22,18,20,24,28,22,28,22,18,45,55,22,38,23,45,23,20,38];
 const status={OPEN:'受付済み',IN_PROGRESS:'対応中',COMPLETED:'完了'} as const;
 const channel={PHONE:'電話',WEB:'Web',OTHER:'その他',UNKNOWN:'不明・未確認'} as const;
-const category:Record<string,string>={PC:'PC',NETWORK:'ネットワーク',PRINTER:'複合機・プリンター',PHONE:'電話',OTHER:'その他'};
+const category:Record<string,string>={PC:'PC',NETWORK:'ネットワーク',PRINTER:'複合機・プリンター',PHONE:'ビジネスフォン',OTHER:'その他'};
 const outcome:Record<string,string>={RESOLVED:'解決',NOT_ELIGIBLE:'支援対象外',WITHDRAWN:'取り下げ',FORMALLY_TRANSFERRED:'正式引継ぎ',OTHER_RESPONSIBILITY_ENDED:'その他の責任終了',COMPLETED:'完了',NO_ACTION_REQUIRED:'対応不要'};
 
 function jst(v:string|null){return v?new Date(Date.parse(v)+9*3600000).toISOString().slice(0,19).replace('T',' '):'';}
