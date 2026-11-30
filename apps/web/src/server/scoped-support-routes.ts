@@ -1,4 +1,4 @@
-import type {KnowledgeDraft,KnowledgeReviewInput,KnowledgePage,KnowledgeMode} from '../../../../packages/application/src/knowledge-workspace-contract.js';
+import type {KnowledgeDraft,KnowledgeReviewInput,KnowledgePage,KnowledgeMode,KnowledgeServicePage} from '../../../../packages/application/src/knowledge-workspace-contract.js';
 import {normalizeSupportIntakeMetadata} from '../../../../packages/domain/src/support-intake-metadata.js';
 import {validSupportReportPeriod,type SupportReport,type SupportReportFilter} from '../../../../packages/application/src/support-report-contract.js';
 import {buildSupportReportXlsx,SUPPORT_REPORT_MIME} from './support-report-xlsx.js';
@@ -15,7 +15,8 @@ import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSessio
 import {normalizeCompany,normalizePhone} from '../../../../packages/domain/src/contact-match.js';
 
 export interface ScopedSupportReader {
- knowledgeWorkCapability?(tenantId:string,actorId:string,workId:string):Promise<{canCreate:boolean}|null>;
+ knowledgeServices?(tenantId:string,actorId:string,cursor:string|null):Promise<KnowledgeServicePage>;
+ knowledgeWorkCapability?(tenantId:string,actorId:string,workId:string):Promise<{canCreate:boolean;canRead:boolean}|null>;
  knowledgePropose?(tenantId:string,actorId:string,workId:string,input:KnowledgeDraft):Promise<{id:string}>;
  knowledgePage?(tenantId:string,actorId:string,serviceId:string,mode:KnowledgeMode,q:string,cursor:string|null):Promise<KnowledgePage|null>;
  knowledgeReview?(tenantId:string,actorId:string,candidateId:string,input:KnowledgeReviewInput):Promise<{id:string;decision:string}>;
@@ -55,6 +56,13 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
  writer?:Pick<SupportCommands,'recordScopedSupportResponse'|'correctScopedSupportResponse'|'recordScopedNewCallerIntake'>&
   Partial<Pick<SupportCommands,'recordScopedIntakeBeneficiary'|'recordScopedExistingCallerIntake'|'recordScopedNewCallerInOrganization'|'evaluateScopedReceivedEvent'|'closeScopedSupportWork'|'reopenScopedSupportWork'|'transferScopedSupportOwner'|'recordScopedEscalation'>>){
  const router=Router();
+ if(reader.knowledgeServices){
+  router.get('/scoped/knowledge/services',async(req,res)=>{
+   const input=z.strictObject({cursor:z.uuid().optional()}).parse(req.query);
+   const a=(res.locals.session as {operator:Operator}).operator;
+   res.json({ok:true,data:await reader.knowledgeServices!(a.tenantId,a.id,input.cursor??null)});
+  });
+ }
  if(reader.knowledgeWorkCapability&&reader.knowledgePropose&&reader.knowledgePage&&reader.knowledgeReview){
   const actor=(locals:Record<string,unknown>)=>(locals.session as {operator:Operator}).operator;
   router.get('/scoped/support-work/:workId/knowledge-capability',async(req,res)=>{
