@@ -7,10 +7,12 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.device_work_field_observations',
     'factact.support_decisions', 'factact.knowledge_candidates', 'factact.support_work_records',
     'factact.scoped_actor_grants','factact_private.scoped_grant_approvers',
-    'factact_private.scoped_grant_management_requests', 'factact.service_request_channels', 'factact.service_request_participants', 'factact.service_requests', 'factact.service_request_updates', 'factact.service_request_notifications','factact.service_request_teams_recipients','factact.service_request_teams_intents','factact.service_request_teams_attempts','factact.contact_points','factact.support_inquiry_links','factact.public_support_receipts','factact.public_support_receipt_links','factact.request_push_subscriptions','factact.request_push_deliveries','factact.public_support_receipt_corrections','factact.initial_organization_import_requests','factact.contact_point_add_requests','factact.affiliated_person_add_requests','factact.contact_point_lifecycle_requests'];
+    'factact_private.scoped_grant_management_requests', 'factact.service_request_channels', 'factact.service_request_participants', 'factact.service_requests', 'factact.service_request_updates', 'factact.service_request_notifications','factact.service_request_teams_recipients','factact.service_request_teams_intents','factact.service_request_teams_attempts','factact.contact_points','factact.support_inquiry_links','factact.public_support_receipts','factact.public_support_receipt_links','factact.request_push_subscriptions','factact.request_push_deliveries','factact.public_support_receipt_corrections','factact.initial_organization_import_requests','factact.contact_point_add_requests','factact.affiliated_person_add_requests','factact.contact_point_lifecycle_requests','factact.knowledge_candidate_reviews'];
   const { rows } = await pool.query<{ name: string }>(
     'select name from unnest($1::text[]) as name where to_regclass(name) is null', [required]);
   if (rows.length) throw new Error('Database migrations are incomplete. Run npm run db:migrate for the local database before starting FACTACT.');
+  const knowledgeSource=await pool.query("select 1 from pg_attribute where attrelid='factact.knowledge_candidates'::regclass and attname='source_record_id' and not attisdropped");
+  if(knowledgeSource.rowCount!==1)throw new Error('Database migrations are incomplete. Knowledge source gate missing.');
   const intakeColumns=await pool.query(`select attname from pg_attribute
     where attrelid='factact.support_events'::regclass and not attisdropped and atttypid='text'::regtype
     and attname in ('intake_channel','intake_caller_phone','intake_category')`);
