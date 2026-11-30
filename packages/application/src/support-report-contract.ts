@@ -1,0 +1,15 @@
+/** Bounded service-level Work report. No second ticket store or inferred phone data. */
+export const SUPPORT_REPORT_LIMIT=500;
+export interface SupportReportFilter {serviceId:string;receivedFrom:string;receivedUntil:string}
+export interface SupportReportRow {
+ inquiryId:string;workId:string;receivedAt:string;ownerName:string;callerName:string|null;callerOrganization:string|null;
+ beneficiaryOrganization:string|null;callerPhone:null;webReportedPhone:string|null;webReportedCategory:string|null;
+ inquiryText:string;latestResponse:string|null;status:'OPEN'|'IN_PROGRESS'|'COMPLETED';waiting:boolean;
+ nextAction:string;followUpAt:string|null;latestEscalation:string|null;completedAt:string|null;
+ completionOutcome:string|null;completionReason:string|null;
+}
+export interface SupportReport {serviceId:string;receivedFrom:string;receivedUntil:string;asOf:string;rows:SupportReportRow[]}
+export function validSupportReportPeriod(from:string,until:string):boolean {
+ const a=Date.parse(from),b=Date.parse(until);
+ return Number.isFinite(a)&&Number.isFinite(b)&&b>a&&b-a<=31*86400000;
+}

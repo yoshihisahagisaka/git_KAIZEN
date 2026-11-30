@@ -1,3 +1,4 @@
+import {SUPPORT_REPORT_LIMIT,validSupportReportPeriod,type SupportReport,type SupportReportFilter,type SupportReportRow} from '../../../../../packages/application/src/support-report-contract.js';
 import type {ContactLifecycleInput,ContactLifecycleQueuePage} from '../../../../../packages/application/src/contact-point-lifecycle-contract.js';
 import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../../packages/application/src/affiliated-person-contract.js';
 import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../../packages/application/src/contact-point-add-contract.js';
@@ -1694,6 +1695,108 @@ export class PgScopedAccessReader {
   * LIMIT and the same policy kernel rechecks each projected Work. No total
   * tenant count or unauthorized candidate count leaves the transaction.
   */
+
+ /** Service-level bulk export is deliberately stricter than individual Work READ.
+  * Reuse the existing Work authority kernel in one read-only tenant snapshot.
+  * The original caller's current directory data needs independent Registry READ
+  * on that same beneficiary; do not infer a historical name or phone. */
+ async supportReport(tenantId:string,actorId:string,filter:SupportReportFilter):Promise<SupportReport|null>{
+  if(![tenantId,actorId,filter.serviceId].every(id=>z.uuid().safeParse(id).success)||
+   !validSupportReportPeriod(filter.receivedFrom,filter.receivedUntil))
+    throw new DomainError('INVALID_INPUT','出力期間を確認してください。',400);
+  const at=this.clock.now();
+  if(!Number.isFinite(Date.parse(at)))return null;
+  return withTenant(this.pool,tenantId,async db=>{
+   if(!await this.scopedCanCreateService(db,tenantId,actorId,filter.serviceId,at,'READ'))return null;
+   const {rows}=await db.query<StoredSupportWorkSummary>(`
+    select w.id as work_id,w.service_id,w.contract_profile_id,w.support_event_id,w.title,w.status,
+      w.next_action,w.waiting,w.follow_up_at,w.updated_at,w.lifecycle_revision,
+      0::integer as record_revision,beneficiary.kind as beneficiary_kind,
+      beneficiary.service_recipient_id as confirmed_recipient_id
+    from factact.work w
+    join factact.support_events event on event.tenant_id=w.tenant_id and event.id=w.support_event_id
+    join factact.contract_profiles c on c.tenant_id=w.tenant_id and c.id=w.contract_profile_id
+     and c.service_id=w.service_id and c.status='ACTIVE' and c.effective_from<=$3::timestamptz
+     and (c.effective_to is null or c.effective_to>$3::timestamptz)
+    join lateral(select d.kind,d.service_recipient_id from factact.support_event_beneficiary_decisions d
+     where d.tenant_id=w.tenant_id and d.support_event_id=w.support_event_id
+     order by d.revision desc limit 1) beneficiary on beneficiary.kind='CONFIRMED'
+    join factact.service_recipients recipient on recipient.tenant_id=w.tenant_id and recipient.id=beneficiary.service_recipient_id
+     and recipient.service_id=w.service_id and recipient.recipient_type='ORGANIZATION' and recipient.status='ACTIVE'
+    join factact.organizations org on org.tenant_id=w.tenant_id and org.id=recipient.recipient_organization_id and org.status='ACTIVE'
+    where w.tenant_id=$1 and w.service_id=$2 and w.lane='SUPPORT'
+     and event.created_at >= $4::timestamptz and event.created_at < $5::timestamptz
+     and not exists(select 1 from factact.support_event_beneficiary_decisions prior
+      where prior.tenant_id=w.tenant_id and prior.support_event_id=w.support_event_id and prior.kind='CONFIRMED'
+       and prior.service_recipient_id is distinct from beneficiary.service_recipient_id)
+    order by event.created_at,w.id limit $6`,[tenantId,filter.serviceId,at,filter.receivedFrom,filter.receivedUntil,SUPPORT_REPORT_LIMIT+1]);
+   if(rows.length>SUPPORT_REPORT_LIMIT)
+    throw new DomainError('REPORT_LIMIT','出力件数が上限を超えました。期間を短くしてください。',409);
+   const canReadWeb=await this.scopedCanCreateService(db,tenantId,actorId,filter.serviceId,at,'CREATE');
+   const report:SupportReportRow[]=[];
+   for(const work of rows){
+    if(!work.confirmed_recipient_id||!await this.authorizedInTransaction(db,actorId,{
+     tenantId,serviceId:work.service_id,contractProfileId:work.contract_profile_id,
+     scope:{kind:'WORK',serviceRecipientId:work.confirmed_recipient_id,workId:work.work_id},objectKind:'SUPPORT',operation:'READ',
+    },at))continue;
+    const registryId=await this.readableRegistryOrganization(db,tenantId,actorId,work,at);
+    const {rows:details}=await db.query<{
+     received_at:Date;owner_name:string;caller_name:string|null;caller_organization:string|null;beneficiary_organization:string|null;
+     inquiry_text:string|null;latest_response:string|null;closed_at:Date|null;outcome:string|null;close_reason:string|null;
+     latest_escalation:string|null;
+    }>(`
+     select e.created_at as received_at,owner.display_name as owner_name,
+      p.display_name as caller_name,caller_org.name as caller_organization,beneficiary_org.name as beneficiary_organization,
+      obs.content_text as inquiry_text,response.notes->>'responseText' as latest_response,
+      w.closed_at,w.outcome,case when w.status='COMPLETED' then close.close_reason end as close_reason,
+      escalation.description as latest_escalation
+     from factact.work w
+     join factact.support_events e on e.tenant_id=w.tenant_id and e.id=w.support_event_id
+     join factact.operators owner on owner.tenant_id=w.tenant_id and owner.id=w.work_owner_operator_id
+     left join factact.recipient_observations obs on obs.tenant_id=e.tenant_id and obs.support_event_id=e.id
+     left join factact.organizations beneficiary_org on beneficiary_org.tenant_id=w.tenant_id and beneficiary_org.id=$3
+     left join factact.service_recipients caller on caller.tenant_id=e.tenant_id and caller.id=e.service_recipient_id and caller.recipient_type='PERSON'
+     left join factact.people p on p.tenant_id=caller.tenant_id and p.id=caller.recipient_id and p.organization_id=$3
+     left join factact.organizations caller_org on caller_org.tenant_id=p.tenant_id and caller_org.id=p.organization_id
+     left join lateral(select r.notes from factact.support_work_records r
+      where r.tenant_id=w.tenant_id and r.work_id=w.id and r.kind in ('RESPONSE','RESPONSE_CORRECTION')
+       and jsonb_typeof(r.notes->'responseText')='string'
+       and not exists(select 1 from factact.support_work_records newer where newer.tenant_id=r.tenant_id and newer.work_id=r.work_id
+        and newer.kind='RESPONSE_CORRECTION' and newer.notes->>'supersedesRecordId'=r.id::text)
+      order by r.revision desc limit 1) response on true
+     left join lateral(select d.close_reason from factact.support_work_close_decisions d
+      where d.tenant_id=w.tenant_id and d.work_id=w.id order by d.close_sequence desc limit 1) close on true
+     left join lateral(select case when l.kind='ESCALATION_REQUESTED' then
+        concat('依頼先：',l.command_payload->'input'->>'target',' / 依頼内容：',l.command_payload->'input'->>'requested',
+        ' / 理由：',l.command_payload->'input'->>'reason')
+       else concat('回答：',l.command_payload->'input'->>'reason') end as description
+      from factact.support_work_lifecycle_events l where l.tenant_id=w.tenant_id and l.work_id=w.id
+       and l.kind in ('ESCALATION_REQUESTED','ESCALATION_RESULT_RECORDED') order by l.revision desc limit 1) escalation on true
+     where w.tenant_id=$1 and w.id=$2`,[tenantId,work.work_id,registryId]);
+    const d=details[0];if(!d)throw Error('Report source missing');
+    let webReportedPhone:string|null=null,webReportedCategory:string|null=null;
+    if(canReadWeb){
+     const {rows:receipts}=await db.query<{phone:string;category:string}>(`
+      select r.phone,r.category from factact.public_support_receipt_links l
+      join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id
+      left join lateral(select target_event_id from factact.public_support_receipt_corrections
+       where tenant_id=l.tenant_id and receipt_id=l.receipt_id order by revision desc limit 1) c on true
+      where l.tenant_id=$1 and r.service_id=$2 and coalesce(c.target_event_id,l.event_id)=$3
+      order by r.id limit 2`,[tenantId,work.service_id,work.support_event_id]);
+     if(receipts.length===1){webReportedPhone=receipts[0]!.phone;webReportedCategory=receipts[0]!.category;}
+    }
+    report.push({inquiryId:work.support_event_id,workId:work.work_id,receivedAt:d.received_at.toISOString(),
+     ownerName:d.owner_name,callerName:d.caller_name,callerOrganization:d.caller_organization,
+     beneficiaryOrganization:d.beneficiary_organization,callerPhone:null,webReportedPhone,webReportedCategory,
+     inquiryText:d.inquiry_text??'',latestResponse:d.latest_response,status:work.status,waiting:work.waiting,
+     nextAction:work.next_action,followUpAt:work.follow_up_at?.toISOString()??null,
+     latestEscalation:d.latest_escalation,completedAt:work.status==='COMPLETED'?d.closed_at?.toISOString()??null:null,
+     completionOutcome:work.status==='COMPLETED'?d.outcome:null,completionReason:d.close_reason});
+   }
+   return {...filter,asOf:at,rows:report};
+  },true);
+ }
+
  async supportWorkPage(tenantId:string,actorId:string,limit:number,cursor:ScopedSupportWorkCursor|null,serviceId?:string,organizationId?:string):Promise<ScopedSupportWorkPage>{
   if(![tenantId,actorId].every(id=>z.uuid().safeParse(id).success)||
      (serviceId!==undefined&&!z.uuid().safeParse(serviceId).success)||
