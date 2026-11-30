@@ -1046,3 +1046,115 @@ test('B5 CTI shared person phone hints require explicit selection and preserve m
  await expect(form.getByLabel('問い合わせ者',{exact:true})).toHaveValue(personA);
  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
 });
+
+test('B6 imported company, two registered people, shared and corrected phones, CTI and Web reception preserve authority boundaries',async({page,browser})=>{
+ test.setTimeout(120_000);
+ const reviewer=randomUUID(),reviewToken='b6-review-'+randomUUID(),reviewCsrf='b6-synthetic-csrf';
+ await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'b6-review@example.invalid','B6 reviewer','ACTIVE')",[reviewer,ids.tenant]);
+ const issuer='https://seed.example.invalid',subject='b6-review-'+reviewer;
+ await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,is_login_default)
+ values($1,$2,$3,$4,true)`,[issuer,subject,ids.tenant,reviewer]);
+ await new PgIdentityStore(db.runtime,db.oidc).createVerifiedSession(tokenHash(reviewToken),{tenantId:ids.tenant,operatorId:reviewer},reviewCsrf,{issuer,subject});
+ for(const [actor,object,ops] of [
+  [scopedActor,'SUPPORT',['CREATE','READ','UPDATE']],
+  [scopedActor,'REGISTRY',['READ','CREATE','UPDATE']],
+  [reviewer,'REGISTRY',['READ','REVIEW','APPROVE']],
+ ] as const){
+  await db.admin.query(`insert into factact.scoped_actor_grants(id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+  values($1,$2,$3,$4,$5,'SERVICE',$6,$7,'2026-11-01T00:00:00Z',$8)`,[randomUUID(),ids.tenant,actor,ids.service,ids.contract,object,ops,ids.operator]);
+ }
+ const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
+ await login(page);page.on('dialog',d=>void d.accept());
+ const session=await page.request.get(origin+'/api/session');
+ expect(session.status()).toBe(200);
+ const csrf=(await session.json()).data.csrfToken as string;
+ expect(csrf).toBeTruthy();
+ const reviewContext=await browser.newContext();
+ try{
+  await reviewContext.addCookies([{name:'factact_session',value:reviewToken,url:origin,httpOnly:true}]);
+  async function post(path:string,body:object,status:number,review=false){
+   const res=await (review?reviewContext.request:page.request).post(origin+'/api'+path,{
+    headers:{Origin:origin,'x-csrf-token':review?reviewCsrf:csrf},data:body,
+   });
+   expect(res.status(),path).toBe(status);
+   return (await res.json()).data;
+  }
+  const company='株式会社B6合成顧客';
+  const importBase='/scoped/initial-import';
+  const imported=await post(importBase+'/services/'+ids.service+'/proposals',{sourceLabel:'B6-synthetic.csv',rows:[{
+   requestId:randomUUID(),row:2,name:company,phone:'03-0000-0010',existingId:null,addPhone:true,enrollNew:true,reason:'合成会員一覧を確認',
+  }]},202);
+  const importId=imported.rows[0].changeId;
+  await post(importBase+'/changes/'+importId+'/confirm',{attestation:'REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1',summary:'独立した合成資料確認'},200,true);
+  const org=(await db.admin.query<{id:string}>('select id from factact.organizations where name=$1',[company])).rows[0]!.id;
+  const base='/scoped/registry/contact-management',peopleBase=base+'/people';
+  const personIds:string[]=[];
+  for(const name of ['B6合成担当者A','B6合成担当者B']){
+   const p=await post(peopleBase+'/proposals',{requestId:randomUUID(),serviceId:ids.service,organizationId:org,
+    displayName:name,email:null,lifecycleStatus:'ACTIVE',distinctPersonConfirmed:false,sourceLabel:'合成顧客資料',reason:'担当者追加'},202);
+   await post(peopleBase+'/changes/'+p.changeId+'/confirm',{attestation:'REVIEWED_AFFILIATED_PERSON_SOURCE_V1',summary:'担当者を独立確認'},200,true);
+   personIds.push((await db.admin.query<{id:string}>('select id from factact.people where organization_id=$1 and display_name=$2',[org,name])).rows[0]!.id);
+  }
+  const [personA,personB]=personIds as [string,string];
+  for(const [personId,phones] of [[personA,['090-0000-0010','03-0000-0011']],[personB,['090-0000-0010']]] as const){
+   const p=await post(base+'/proposals',{requestId:randomUUID(),serviceId:ids.service,owner:{kind:'PERSON',organizationId:org,personId},
+    phones,sourceLabel:'合成顧客資料',reason:'複数番号登録'},202);
+   await post(base+'/changes/'+p.changeId+'/confirm',{attestation:'REVIEWED_CONTACT_SOURCE_V1',summary:'登録先・資料を確認'},200,true);
+  }
+  const old=(await db.admin.query<{id:string}>("select id from factact.contact_points where person_id=$1 and normalized_phone='09000000010'",[personA])).rows[0]!.id;
+  const lookupPath='/scoped/support-intake/services/'+ids.service+'/organizations/'+org+'/person-phone-candidates';
+  const shared=await post(lookupPath,{phone:'090-0000-0010'},200);
+  expect(shared.items.map((p:{personId:string})=>p.personId).sort()).toEqual([personA,personB].sort());
+  const change=await post(base+'/lifecycle/proposals',{requestId:randomUUID(),serviceId:ids.service,organizationId:org,contactId:old,
+   operation:'REPLACE',expectedRevision:0,evidenceAt:null,replacementPhone:'090-0000-0012',sourceLabel:'合成顧客資料',reason:'番号の訂正'},202);
+  await post(base+'/lifecycle/changes/'+change.changeId+'/confirm',{attestation:'REVIEWED_CONTACT_LIFECYCLE_V1',summary:'新旧番号を独立確認'},200,true);
+  expect((await post(lookupPath,{phone:'090-0000-0010'},200)).items.map((p:{personId:string})=>p.personId)).toEqual([personB]);
+  expect((await post(lookupPath,{phone:'090-0000-0012'},200)).items).toEqual([{personId:personA,displayName:'B6合成担当者A',verificationState:'UNVERIFIED'}]);
+  expect((await post(lookupPath,{phone:'03-0000-0010'},200))).toEqual({organizationPhoneMatch:true,items:[],tooMany:false});
+  expect((await db.admin.query('select normalized_phone,usage_state,verification_state from factact.contact_points where id=$1',[old])).rows)
+   .toEqual([{normalized_phone:'09000000010',usage_state:'RETIRED',verification_state:'UNVERIFIED'}]);
+  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+  await page.goto(origin+'/support/cti?tel=090-0000-0012');
+  const lookup=page.locator('section[aria-label="顧客検索と問い合わせ履歴"]');
+  await lookup.getByRole('button',{name:/株式会社B6合成顧客.*電話番号一致/}).click();
+  const hints=lookup.locator('section[aria-label="電話番号からの担当者候補"]');
+  await expect(hints.getByRole('listitem')).toHaveCount(1);
+  await expect(hints.getByText('B6合成担当者A')).toBeVisible();
+  await hints.getByRole('button',{name:'この担当者で新規対応'}).click();
+  const intake=page.locator('section[aria-label="問い合わせ受付"]');
+  const form=intake.locator('section[aria-label="登録済み問い合わせ者の受付"]');
+  await expect(form.getByLabel('問い合わせ者',{exact:true})).toHaveValue(personA);
+  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+  await form.getByLabel('問い合わせ内容').fill('B6着信の合成PC相談');
+  await form.getByRole('button',{name:'受付して対応を開始'}).click();
+  await expect(intake.getByText(/受付記録を作成しました。/)).toBeVisible();
+  const target=intake.getByRole('region',{name:'支援対象企業を確認'});
+  await target.getByLabel('実際の支援対象企業').selectOption(org);
+  await target.getByLabel('確認した内容・理由').fill('合成支援対象を明示確認');
+  await target.getByLabel('上記の企業が今回の支援対象であると確認しました（会員資格の確認ではありません）').check();
+  await target.getByRole('button',{name:'支援対象の確認を記録'}).click();
+  await expect(target.getByText(/支援対象企業の確認記録を保存しました/)).toBeVisible();
+  const received=(await db.admin.query('select id from factact.support_events where created_by_operator_id=$1',[scopedActor])).rows;
+  expect(received).toHaveLength(1);
+  const workAfter=(await db.admin.query('select id,status from factact.work order by id')).rows;
+  expect(workAfter).toHaveLength(baseline.length+1);
+  const receiptId=randomUUID();
+  await new PgPublicSupportReceiptStore(db.runtime).receive({tenantId:ids.tenant,serviceId:ids.service,privacyNoticeVersion:'synthetic-v1'},
+   {submissionId:receiptId,company,department:'合成',name:'B6合成担当者A',email:'b6@example.invalid',phone:'090-0000-0012',category:'PC',description:'B6 Web合成相談',privacyConsent:true});
+  const webContext=await browser.newContext({storageState:await page.context().storageState()});
+  try{
+   const webPage=await webContext.newPage();await webPage.goto(origin);
+   const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
+   const row=web.getByRole('listitem').filter({hasText:'B6 Web合成相談'});
+   await expect(row).toHaveCount(1);await row.getByRole('button',{name:'顧客照合へ'}).click();
+   const search=webPage.locator('section[aria-label="顧客検索と問い合わせ履歴"]');
+   await search.getByRole('button',{name:/株式会社B6合成顧客.*電話番号一致/}).click();
+   const webHints=search.locator('section[aria-label="電話番号からの担当者候補"]');
+   await expect(webHints.getByRole('listitem')).toHaveCount(1);
+   await expect(webHints.getByText('B6合成担当者A')).toBeVisible();
+   await expect(search.getByRole('button',{name:/B6合成担当者Aさんからの問い合わせ/})).toBeVisible();
+  }finally{await webContext.close();}
+  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(workAfter);
+  expect((await db.admin.query('select count(*)::int n from factact.public_support_receipt_links l join factact.public_support_receipts r on r.tenant_id=l.tenant_id and r.id=l.receipt_id where r.submission_id=$1',[receiptId])).rows[0].n).toBe(0);
+ }finally{await reviewContext.close();}
+});
