@@ -390,3 +390,43 @@ describe('B4b lifecycle HTTP boundary',()=>{
   expect((await db.admin.query('select usage_state,contact_revision from factact.contact_points where id=$1',[foreign])).rows).toEqual([{usage_state:'ACTIVE',contact_revision:0}]);
  });
 });
+
+describe('B5 scoped reception phone-matched Person hints',()=>{
+ it('returns only matching active Persons of the chosen authorized organization; shared phones remain multiple candidates',async()=>{
+  const reader=new PgScopedAccessReader(db.runtime);
+  const second=randomUUID(),inactive=randomUUID(),retired=randomUUID();
+  for(const [id,name,status] of [[second,'Second synthetic','ACTIVE'],[inactive,'Inactive synthetic','INACTIVE'],[retired,'Retired synthetic','ACTIVE']]){
+   await db.admin.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,$4,$5)",[id,ids.tenant,ids.organization,name,status]);
+  }
+  for(const [org,personId,verification,usage] of [[ids.organization,null,'UNVERIFIED','ACTIVE'],[null,person,'UNVERIFIED','ACTIVE'],[null,second,'VERIFIED','ACTIVE'],[null,inactive,'VERIFIED','ACTIVE'],[null,retired,'VERIFIED','RETIRED'],[null,otherPerson,'VERIFIED','ACTIVE']]){
+   await db.admin.query(`insert into factact.contact_points(id,tenant_id,organization_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state,verified_at,usage_state,usage_changed_at)
+    values($1,$2,$3,$4,'03-0000-0000','0300000000','synthetic',now()-interval '1 day',$5,case when $5='VERIFIED' then now() end,$6,case when $6='RETIRED' then now() end)`,[randomUUID(),ids.tenant,org,personId,verification,usage]);
+  }
+  expect(await reader.scopedPersonPhoneCandidates(ids.tenant,proposer,ids.service,ids.organization,'03-0000-0000')).toBeNull();
+  const grants:string[]=[];
+  for(const [object,ops] of [['SUPPORT',['CREATE']],['REGISTRY',['READ']]] as const){
+   const id=randomUUID();grants.push(id);
+   await db.admin.query(`insert into factact.scoped_actor_grants(id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+    values($1,$2,$3,$4,$5,'SERVICE',$6,$7,now()-interval '1 day',$8)`,[id,ids.tenant,proposer,ids.service,ids.contract,object,ops,ids.operator]);
+  }
+  const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',databaseUrl:'postgresql://test',
+   oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,issuer:'https://accounts.google.com' as const,
+   clientId:'test',clientSecret:'test',redirectUri:'http://localhost:5173/auth/callback'};
+  const app=createApp(config,identity,{authorizationUrl:()=>'',verifyCallback:async()=>({issuer,subject:'unused'})},
+   pino({level:'silent'}),undefined,undefined,undefined,reader);
+  const url=(org:string)=>'/api/scoped/support-intake/services/'+ids.service+'/organizations/'+org+'/person-phone-candidates';
+  const post=(org:string,phone:string,csrf='csrf')=>request(app).post(url(org)).set('Cookie','factact_session=contact-add-synthetic-proposer')
+   .set('Origin',config.origin).set('x-csrf-token',csrf).send({phone});
+  await request(app).post(url(ids.organization)).send({phone:'0300000000'}).expect(401);
+  await post(ids.organization,'0300000000','bad').expect(403);
+  await post(otherOrg,'0300000000').expect(404);
+  const result=(await post(ids.organization,'+81 3 0000 0000').expect(200)).body.data;
+  expect(result).toMatchObject({organizationPhoneMatch:true,tooMany:false});
+  expect(result.items).toHaveLength(2);
+  expect(result.items).toEqual(expect.arrayContaining([{personId:person,displayName:'Synthetic person',verificationState:'UNVERIFIED'},{personId:second,displayName:'Second synthetic',verificationState:'VERIFIED'}]));
+  expect((await post(ids.organization,'09000000000').expect(200)).body.data).toEqual({organizationPhoneMatch:false,items:[],tooMany:false});
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='synthetic' where id=$1",[grants[1],ids.operator]);
+  await post(ids.organization,'0300000000').expect(404);
+  expect((await db.admin.query('select count(*)::int n from factact.work')).rows[0].n).toBe(0);
+ });
+});
