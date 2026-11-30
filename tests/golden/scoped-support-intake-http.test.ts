@@ -578,3 +578,39 @@ describe('C3 immutable reception metadata',()=>{
   expect((await db.admin.query('select phone,category from factact.public_support_receipts where id=$1',[receipt])).rows).toEqual([{phone:'03-0000-0012',category:'PC'}]);
  });
 });
+
+describe('C4 receipt-only report authorization and lifecycle',()=>{
+ it('includes confirmed deferred and no-action receipts without inventing Work or completion, then projects one Work after start',async()=>{
+  await grant();await operationGrant('UPDATE');const readGrant=await operationGrant('READ');
+  const reader=new PgScopedAccessReader(db.runtime,{now:()=> '2026-11-25T01:00:00.000Z'});
+  const filter={serviceId:ids.service,receivedFrom:'2026-11-01T00:00:00Z',receivedUntil:'2026-12-01T00:00:00Z'};
+  async function receive(name:string,decision:'DEFERRED'|'NOT_APPLICABLE',reason:string,confirm:boolean){
+   const input=intake();input.caller.organizationName=name;
+   const result=(await post({...input,decision,reason,intakeMetadata:{channel:'PHONE',callerPhone:null,category:'PC'}}).expect(201)).body.data;
+   expect(result.workId).toBeNull();
+   if(confirm){
+    const own=(await getBeneficiary(result.eventId).expect(200)).body.data;
+    await postBeneficiary(result.eventId,{requestId:randomUUID(),serviceId:ids.service,expectedRevision:0,
+     kind:'CONFIRMED',organizationId:own.callerOrganizationId,humanConfirmed:true,reason:'合成支援対象確認'}).expect(200);
+   }
+   return result.eventId as string;
+  }
+  const deferred=await receive('C4保留合成企業','DEFERRED','',true);
+  const noAction=await receive('C4不要合成企業','NOT_APPLICABLE','案内対象外と判断',true);
+  const hidden=await receive('C4未確認合成企業','DEFERRED','',false);
+  const before=(await db.admin.query('select count(*)::int n from factact.work')).rows;
+  const report=await reader.supportReport(ids.tenant,tenantActor,filter);
+  expect(report?.rows).toHaveLength(2);
+  expect(report?.rows.find(r=>r.inquiryId===deferred)).toMatchObject({workId:null,status:'RECEIVED_ONLY',ownerName:'Scoped intake operator',triageAt:null,triageReason:null,completedAt:null,completionOutcome:null,completionReason:null,latestResponse:null,followUpAt:null,callerName:null});
+  expect(report?.rows.find(r=>r.inquiryId===noAction)).toMatchObject({workId:null,status:'NOT_APPLICABLE',triageAt:'2026-11-25T01:00:00.000Z',triageReason:'案内対象外と判断',completedAt:null,completionOutcome:null,completionReason:null});
+  expect(report?.rows.some(r=>r.inquiryId===hidden)).toBe(false);
+  expect((await db.admin.query('select count(*)::int n from factact.work')).rows).toEqual(before);
+  const started=await request(app).post('/api/scoped/support-intake/events/'+deferred+'/evaluate').set('Cookie',cookie)
+   .set('Origin',config.origin).set('x-csrf-token','csrf').send({serviceId:ids.service,decision:'REQUIRED',reason:'保留から対応開始'}).expect(200);
+  const after=await reader.supportReport(ids.tenant,tenantActor,filter);
+  expect(after?.rows).toHaveLength(2);
+  expect(after?.rows.filter(r=>r.inquiryId===deferred)).toEqual([expect.objectContaining({workId:started.body.data.workId,status:'OPEN',triageReason:'保留から対応開始'})]);
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='停止' where id=$1",[readGrant,ids.operator]);
+  expect(await reader.supportReport(ids.tenant,tenantActor,filter)).toBeNull();
+ });
+});

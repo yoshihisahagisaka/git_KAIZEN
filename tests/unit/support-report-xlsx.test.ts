@@ -41,3 +41,18 @@ describe('bounded SUPPORT workbook',()=>{
   expect(()=>buildSupportReportXlsx({...report,rows:[{...report.rows[0]!,inquiryText:'a'.repeat(32768)}]})).toThrow(RangeError);
  });
 });
+
+describe('receipt-only workbook rows',()=>{
+ it('leaves Work ID and completion fields blank while preserving real triage decision and date',()=>{
+  const row=report.rows[0]!;
+  const files=unpack(buildSupportReportXlsx({...report,rows:[
+   {...row,workId:null,status:'RECEIVED_ONLY',triageAt:null,triageReason:null,nextAction:'',latestResponse:null},
+   {...row,workId:null,status:'NOT_APPLICABLE',triageAt:'2026-11-02T03:04:05Z',triageReason:'不要と判断',nextAction:'',latestResponse:null},
+  ]}));
+  const sheet=files.get('xl/worksheets/sheet1.xml')!;
+  expect(sheet).toContain('受付のみ（判断保留）');expect(sheet).toContain('対応不要（Workなし）');
+  expect(sheet).toContain('不要と判断');expect(sheet).not.toContain('synthetic-work');
+  expect(sheet).toContain('<c r="B2" s="0" t="inlineStr"><is><t xml:space="preserve"></t></is></c>');
+  expect(sheet).toContain('<autoFilter ref="A1:W3"/>');
+ });
+});
