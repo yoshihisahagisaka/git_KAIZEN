@@ -1018,3 +1018,31 @@ test('B4b update-only actor retires an existing number through independent revie
  await expect(form.getByLabel('操作').locator('option[value="RETIRE"]')).toHaveCount(0);
  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
 });
+
+test('B5 CTI shared person phone hints require explicit selection and preserve manual caller choice',async({page})=>{
+ test.setTimeout(90000);
+ const personA=randomUUID(),personB=randomUUID();
+ for(const [id,name] of [[personA,'B5合成担当者A'],[personB,'B5合成担当者B']]){
+  await db.admin.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,$4,'ACTIVE')",[id,ids.tenant,ids.organization,name]);
+  await db.admin.query(`insert into factact.contact_points(id,tenant_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state)
+   values($1,$2,$3,'090-0000-0000','09000000000','synthetic',now()-interval '1 day','UNVERIFIED')`,[randomUUID(),ids.tenant,id]);
+ }
+ for(const [object,ops] of [['SUPPORT',['CREATE','READ']],['REGISTRY',['READ']]] as const){
+  await db.admin.query(`insert into factact.scoped_actor_grants(id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE',$6,$7,'2026-11-01T00:00:00.000Z',$8)`,[randomUUID(),ids.tenant,scopedActor,ids.service,ids.contract,object,ops,ids.operator]);
+ }
+ const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
+ await login(page);page.on('dialog',d=>void d.accept());
+ await page.goto(origin+'/support/cti?tel=090-0000-0000');
+ const lookup=page.locator('section[aria-label="顧客検索と問い合わせ履歴"]');
+ await lookup.getByRole('button',{name:/Example株式会社.*電話番号一致/}).click();
+ const hints=lookup.locator('section[aria-label="電話番号からの担当者候補"]');
+ await expect(hints.getByRole('button',{name:'この担当者で新規対応'})).toHaveCount(2);
+ expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+ await hints.getByRole('listitem').filter({hasText:'B5合成担当者B'}).getByRole('button',{name:'この担当者で新規対応'}).click();
+ const form=page.locator('section[aria-label="登録済み問い合わせ者の受付"]');
+ await expect(form.getByLabel('問い合わせ者',{exact:true})).toHaveValue(personB);
+ await form.getByLabel('問い合わせ者',{exact:true}).selectOption(personA);
+ await expect(form.getByLabel('問い合わせ者',{exact:true})).toHaveValue(personA);
+ expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+});

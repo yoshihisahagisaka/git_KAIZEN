@@ -1,7 +1,7 @@
 import type {ContactLifecycleInput,ContactLifecycleQueuePage} from '../../../../../packages/application/src/contact-point-lifecycle-contract.js';
 import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../../packages/application/src/affiliated-person-contract.js';
 import type {ContactAddInput,ContactAddPrincipal,ContactManagementDirectory,ContactAddQueuePage} from '../../../../../packages/application/src/contact-point-add-contract.js';
-import {normalizeCompany,normalizePhone,rankMemberCandidates,type MemberCandidate} from '../../../../../packages/domain/src/contact-match.js';
+import {normalizeCompany,normalizePhone,rankMemberCandidates,type MemberCandidate,type PersonPhoneCandidates} from '../../../../../packages/domain/src/contact-match.js';
 import type {InitialImportProposalRow,InitialImportQueuePage,InitialImportSession} from '../../../../../packages/application/src/initial-import-contract.js';
 import type {Pool,PoolClient} from 'pg';
 import {z} from 'zod';
@@ -1297,6 +1297,45 @@ export class PgScopedAccessReader {
     },at))return empty;
    }
    return this.organizationContactCandidates(db,serviceId,company,phone);
+  },true);
+ }
+
+ /** Selected Organization only; never automatic identity or beneficiary. */
+ async scopedPersonPhoneCandidates(tenantId:string,actorId:string,serviceId:string,organizationId:string,phone:string):Promise<PersonPhoneCandidates|null>{
+  const normalized=phone.length<=80?normalizePhone(phone):null;
+  if(!normalized||![tenantId,actorId,serviceId,organizationId].every(id=>z.uuid().safeParse(id).success))return null;
+  const at=this.clock.now();
+  if(!Number.isFinite(Date.parse(at)))return null;
+  return withTenant(this.pool,tenantId,async db=>{
+   const context=await db.query<{id:string}>(`
+    select c.id from factact.services s
+    join factact.tenants t on t.id=s.tenant_id and t.status='ACTIVE'
+    join factact.operators a on a.tenant_id=s.tenant_id and a.id=$1 and a.status='ACTIVE' and a.read_authority_mode='SCOPED'
+    join factact.contract_profiles c on c.tenant_id=s.tenant_id and c.service_id=s.id and c.status='ACTIVE'
+     and c.effective_from<=$3::timestamptz and (c.effective_to is null or c.effective_to>$3::timestamptz)
+     and c.configuration_json->'support'->>'enabled'='true'
+    where s.id=$2 and s.status='ACTIVE'`,[actorId,serviceId,at]);
+   if(context.rows.length!==1)return null;
+   const contractProfileId=context.rows[0]!.id;
+   for(const [objectKind,operation] of [['SUPPORT','CREATE'],['REGISTRY','READ']] as const){
+    if(!await this.authorizedInTransaction(db,actorId,{tenantId,serviceId,contractProfileId,
+     scope:{kind:'SERVICE'},objectKind,operation},at))return null;
+   }
+   const org=await db.query(`select o.id from factact.service_recipients r
+    join factact.organizations o on o.tenant_id=r.tenant_id and o.id=r.recipient_organization_id and o.status='ACTIVE'
+    where r.tenant_id=$1 and r.service_id=$2 and r.recipient_type='ORGANIZATION' and r.status='ACTIVE' and o.id=$3`,[tenantId,serviceId,organizationId]);
+   if(org.rows.length!==1)return null;
+   const common=await db.query<{matched:boolean}>(`select exists(select 1 from factact.contact_points
+    where tenant_id=$1 and organization_id=$2 and normalized_phone=$3 and usage_state='ACTIVE') as matched`,[tenantId,organizationId,normalized]);
+   const {rows}=await db.query<{person_id:string;display_name:string;verification_state:'UNVERIFIED'|'VERIFIED'}>(`
+    select p.id as person_id,p.display_name,cp.verification_state
+    from factact.people p join factact.contact_points cp on cp.tenant_id=p.tenant_id and cp.person_id=p.id
+    where p.tenant_id=$1 and p.organization_id=$2 and p.lifecycle_status='ACTIVE'
+     and cp.normalized_phone=$3 and cp.usage_state='ACTIVE'
+    order by p.display_name,p.id limit 21`,[tenantId,organizationId,normalized]);
+   return {organizationPhoneMatch:common.rows[0]!.matched,items:rows.slice(0,20).map(p=>({
+    personId:p.person_id,displayName:p.display_name,verificationState:p.verification_state,
+   })),tooMany:rows.length>20};
   },true);
  }
 

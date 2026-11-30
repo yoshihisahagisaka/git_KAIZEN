@@ -1,5 +1,5 @@
 import type {PublicReceiptView} from './persistence/scoped-access-reader.js';
-import type {MemberCandidate} from '../../../../packages/domain/src/contact-match.js';
+import type {MemberCandidate,PersonPhoneCandidates} from '../../../../packages/domain/src/contact-match.js';
 import {Router} from 'express';
 import {z} from 'zod';
 import type {Operator} from '../../../../packages/domain/src/operator.js';
@@ -23,6 +23,7 @@ export interface ScopedSupportReader {
  relatedInquiries?(tenantId:string,actorId:string,workId:string):Promise<{eventId:string;items:{eventId:string;workId:string;title:string;status:string}[];canEdit:boolean}|null>;
  changeRelatedInquiry?(tenantId:string,actorId:string,workId:string,targetEventId:string,commandId:string,kind:'LINKED'|'UNLINKED'):Promise<{revision:number}>;
  initialImportOrganizationCandidates?(tenantId:string,actorId:string,serviceId:string,inputs:readonly {row:number;company:string;phone:string}[]):Promise<{rows:{row:number;items:MemberCandidate[];tooMany:boolean}[]}|null>;
+ scopedPersonPhoneCandidates?(tenantId:string,actorId:string,serviceId:string,organizationId:string,phone:string):Promise<PersonPhoneCandidates|null>;
  scopedMemberCandidates?(tenantId:string,actorId:string,serviceId:string,company:string,phone:string):Promise<{items:MemberCandidate[];tooMany:boolean}>;
  scopedIntakeServices?(tenantId:string,actorId:string,limit:number,
   cursor:ScopedIntakeServiceCursor|null):Promise<ScopedIntakeServicePage>;
@@ -218,6 +219,16 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
    const serviceId=z.uuid().parse(req.params.serviceId),q=schema.parse(req.body);
    const actor=(res.locals.session as {operator:Operator}).operator;
    res.json({ok:true,data:await reader.scopedMemberCandidates!(actor.tenantId,actor.id,serviceId,q.company,q.phone)});
+  });
+ }
+ if(reader.scopedPersonPhoneCandidates){
+  router.post('/scoped/support-intake/services/:serviceId/organizations/:organizationId/person-phone-candidates',async(req,res)=>{
+   const serviceId=z.uuid().parse(req.params.serviceId),organizationId=z.uuid().parse(req.params.organizationId);
+   const input=z.strictObject({phone:z.string().min(1).max(80)}).parse(req.body);
+   const actor=(res.locals.session as {operator:Operator}).operator;
+   const result=await reader.scopedPersonPhoneCandidates!(actor.tenantId,actor.id,serviceId,organizationId,input.phone);
+   if(!result)throw new DomainError('NOT_FOUND','担当者候補を確認できませんでした。',404);
+   res.json({ok:true,data:result});
   });
  }
  // Recent customer history reuses the same authorized Work projection.
