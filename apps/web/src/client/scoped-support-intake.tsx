@@ -4,7 +4,7 @@ import type {PublicReceiptView} from '../server/persistence/scoped-access-reader
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,ApiError} from './api.js';
 import {ScopedBeneficiaryConfirmation} from './scoped-beneficiary-confirmation.js';
-import {MemberReceptionLookup} from './member-reception-lookup.js';
+import {MemberReceptionLookup,type ReceptionPersonHint} from './member-reception-lookup.js';
 import {ScopedExistingCallerForm} from './scoped-existing-caller-form.js';
 
 interface Service {id:string;name:string;canReceive:boolean}
@@ -14,7 +14,7 @@ type Decision='REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';
 interface PendingReceipt {eventId:string;createdAt:string;callerName:string;organizationName:string;symptom:string;canStart:boolean}
 interface PendingPage {items:PendingReceipt[];nextCursor:string|null}
 
-function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConfirmed,initialOrganization,initialCompany,initialWebReceipt,onWebReceiptRegistered}:{csrf:string;serviceId:string;open:boolean;onOpenChange:(open:boolean)=>void;onBeneficiaryConfirmed?:()=>void;initialOrganization?:{id:string;name:string};initialCompany?:string;initialWebReceipt?:PublicReceiptView;onWebReceiptRegistered?:()=>void}){
+function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConfirmed,initialOrganization,initialCompany,initialWebReceipt,onWebReceiptRegistered,initialPersonHint}:{csrf:string;serviceId:string;open:boolean;onOpenChange:(open:boolean)=>void;onBeneficiaryConfirmed?:()=>void;initialOrganization?:{id:string;name:string};initialCompany?:string;initialWebReceipt?:PublicReceiptView;onWebReceiptRegistered?:()=>void;initialPersonHint?:ReceptionPersonHint}){
  const [mode,setMode]=useState<'NEW'|'EXISTING'>(initialOrganization?'EXISTING':'NEW');
  const [organizationName,setOrganizationName]=useState(initialCompany??initialWebReceipt?.company??''),[displayName,setDisplayName]=useState(initialWebReceipt?.name??'');
  const [email,setEmail]=useState(initialWebReceipt?.email??''),[symptom,setSymptom]=useState(initialWebReceipt?.description??'');
@@ -146,6 +146,7 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
     <ScopedExistingCallerForm csrf={csrf} serviceId={serviceId}
      {...(initialWebReceipt
       ?{webReceiptId:initialWebReceipt.id}:{})} {...(initialWebReceipt?{initialContact:{name:initialWebReceipt.name,email:initialWebReceipt.email,description:initialWebReceipt.description}}:{})} {...(initialOrganization?{initialOrganization}:{})}
+     {...(initialPersonHint?{initialPersonHint}:{})}
      onReceived={data=>{
       setReceipt(data);setError('');setHeldRevision(n=>n+1);
       if(initialWebReceipt)onWebReceiptRegistered?.();
@@ -178,7 +179,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
  const [cursor,setCursor]=useState<string|null>(null);
  const [chosen,setChosen]=useState('');
  const [open,setOpen]=useState(false);
- const [initial,setInitial]=useState<{organization?:{id:string;name:string};company?:string}|null>(null);
+ const [initial,setInitial]=useState<{organization?:{id:string;name:string};company?:string;personHint?:ReceptionPersonHint}|null>(null);
  const [formVersion,setFormVersion]=useState(0);
  const [webReceipt,setWebReceipt]=useState<PublicReceiptView|null>(null);
  const [cti,setCti]=useState(initialCti);
@@ -266,7 +267,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
     ?{initialQuery:{company:webReceipt.company,phone:webReceipt.phone}}
     :cti?.kind==='NUMBER'
      ?{initialQuery:{company:'',phone:cti.phone}}
-     :{})} csrf={csrf} serviceId={service.id} hidden={open||!!activeWork} returnRevision={returnRevision} disabled={contextLocked} onSelectWork={onSelectWork} onNew={(organization,company)=>{setInitial(organization?{organization}:{company});setFormVersion(n=>n+1);setOpen(true);}}/>}
+     :{})} csrf={csrf} serviceId={service.id} hidden={open||!!activeWork} returnRevision={returnRevision} disabled={contextLocked} onSelectWork={onSelectWork} onNew={(organization,company,personHint)=>{setInitial(organization?{organization,...(personHint?{personHint}:{})}:{company});setFormVersion(n=>n+1);setOpen(true);}}/>}
   {service?.canReceive&&<ScopedSupportIntake key={'support-intake:'+service.id+':'+formVersion} csrf={csrf} serviceId={service.id}
    {...(webReceipt?{initialWebReceipt:webReceipt}:{})}
    onWebReceiptRegistered={()=>{
@@ -280,6 +281,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
     setFormVersion(n=>n+1);
    }}}
    {...(initial?.organization?{initialOrganization:initial.organization}:{})} {...(initial?.company!==undefined?{initialCompany:initial.company}:{})}
+   {...(initial?.personHint?{initialPersonHint:initial.personHint}:{})}
    {...(onBeneficiaryConfirmed?{onBeneficiaryConfirmed}:{})}/>}
  </>;
 }

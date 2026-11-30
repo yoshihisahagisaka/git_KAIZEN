@@ -1,5 +1,7 @@
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api} from './api.js';
+import type {ReceptionPersonHint} from './member-reception-lookup.js';
+import type {PersonPhoneCandidates} from '../../../../packages/domain/src/contact-match.js';
 
 interface Org {id:string;name:string}
 interface OrgPage {items:Org[];nextCursor:string|null}
@@ -11,8 +13,8 @@ type Decision='REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';
 /** Existing Caller lookup is separate from membership/beneficiary decisions.
  * Only authorized service recipients and Registry-visible Person IDs arrive
  * through the existing scoped endpoints. Server rechecks in same write txn. */
-export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrganization,initialContact,webReceiptId}:{
- csrf:string;serviceId:string;onReceived:(receipt:Receipt)=>void;initialOrganization?:Org;webReceiptId?:string;initialContact?:{name:string;email:string;description:string};
+export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrganization,initialContact,webReceiptId,initialPersonHint}:{
+ csrf:string;serviceId:string;onReceived:(receipt:Receipt)=>void;initialOrganization?:Org;webReceiptId?:string;initialContact?:{name:string;email:string;description:string};initialPersonHint?:ReceptionPersonHint;
 }){
  const [orgQuery,setOrgQuery]=useState(''),[search,setSearch]=useState('');
  const [orgs,setOrgs]=useState<Org[]>([]),[orgCursor,setOrgCursor]=useState<string|null>(null);
@@ -46,11 +48,26 @@ export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrgan
   let alive=true;setPeopleLoading(true);setPeople([]);setPeopleCursor(null);setPersonId('');setError('');
   api<PeoplePage>(`/api/scoped/registry/organizations/${orgId}/people?${new URLSearchParams({
    serviceId,limit:'20',
-  })}`).then(data=>{if(alive){setPeople(data.items);setPeopleCursor(data.nextCursor);}})
+  })}`).then(async data=>{
+    if(!alive)return;
+    let candidates=data.items;
+    if(initialPersonHint&&initialOrganization?.id===orgId){
+     try{
+      const hints=await api<PersonPhoneCandidates>('/api/scoped/support-intake/services/'+serviceId+'/organizations/'+orgId+'/person-phone-candidates',csrf,{phone:initialPersonHint.phone});
+      if(!alive)return;
+      const chosen=hints.items.find(p=>p.personId===initialPersonHint.personId);
+      if(chosen){
+       if(!candidates.some(p=>p.personId===chosen.personId))candidates=[{personId:chosen.personId,displayName:chosen.displayName,lifecycleStatus:'ACTIVE'},...candidates];
+       setPersonId(chosen.personId);
+      }else setError('選択した担当者の番号一致を再確認できません。問い合わせ者を選択してください。');
+     }catch{if(alive)setError('担当者候補を再確認できません。問い合わせ者を選択してください。');}
+    }
+    if(alive){setPeople(candidates);setPeopleCursor(data.nextCursor);}
+   })
    .catch(()=>{if(alive){setPeopleFailed(true);setError('この企業の問い合わせ者を参照できませんでした。');}})
    .finally(()=>{if(alive)setPeopleLoading(false);});
   return ()=>{alive=false;};
- },[serviceId,orgId]);
+ },[serviceId,orgId,initialOrganization,initialPersonHint,csrf]);
  const changed=(action:()=>void)=>{action();setError('');};
  async function moreOrgs(){
   if(!orgCursor||busy)return;
