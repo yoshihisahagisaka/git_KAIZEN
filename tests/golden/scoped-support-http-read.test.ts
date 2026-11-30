@@ -1191,3 +1191,55 @@ describe('scoped explicit escalation record',()=>{
   expect((await db.admin.query('select count(*)::int n from factact.support_work_close_decisions where work_id=$1',[workA])).rows).toEqual([{n:0}]);
  });
 });
+
+describe('C1 service SUPPORT report source projection',()=>{
+ const filter={serviceId:ids.service,receivedFrom:'2026-11-01T00:00:00Z',receivedUntil:'2026-12-01T00:00:00Z'};
+ it('requires service-wide SUPPORT READ, separately masks Registry and Web data, and excludes drafts',async()=>{
+  expect(await reader.supportReport(ids.tenant,scopedActor,filter)).toBeNull();
+  await grant('SERVICE_RECIPIENT',recipientA);
+  expect(await reader.supportReport(ids.tenant,scopedActor,filter)).toBeNull();
+  const serviceGrant=await grant('SERVICE');
+  await recordResponse(workA,'A recorded response');
+  const baseline=(await db.admin.query('select id,status,updated_at from factact.work order by id')).rows;
+  const report=await reader.supportReport(ids.tenant,scopedActor,filter);
+  expect(report?.rows).toHaveLength(2);
+  const a=report!.rows.find(r=>r.workId===workA)!;
+  expect(a).toMatchObject({inquiryId:eventA,receivedAt:now,inquiryText:'A customer detail',latestResponse:'A recorded response',
+   status:'IN_PROGRESS',callerName:null,callerOrganization:null,beneficiaryOrganization:null,callerPhone:null,webReportedPhone:null,webReportedCategory:null});
+  await grant('SERVICE_RECIPIENT',recipientA,null,{objectKind:'REGISTRY'});
+  const visible=await reader.supportReport(ids.tenant,scopedActor,filter);
+  expect(visible?.rows.find(r=>r.workId===workA)).toMatchObject({callerName:expect.any(String),callerOrganization:'Example株式会社',beneficiaryOrganization:'Example株式会社'});
+  expect(visible?.rows.find(r=>r.workId===workB)).toMatchObject({callerName:null,callerOrganization:null,beneficiaryOrganization:null});
+  expect((await db.admin.query('select id,status,updated_at from factact.work order by id')).rows).toEqual(baseline);
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=$2,revoked_by_operator_id=$3,revocation_reason='report revoke' where id=$1",[serviceGrant,now,ids.operator]);
+  expect(await reader.supportReport(ids.tenant,scopedActor,filter)).toBeNull();
+ });
+ it('uses half-open receipt dates, excludes reassigned and cleared beneficiaries, validates bounded period',async()=>{
+  await grant('SERVICE');
+  expect((await reader.supportReport(ids.tenant,scopedActor,{...filter,receivedUntil:now}))?.rows).toEqual([]);
+  expect((await reader.supportReport(ids.tenant,scopedActor,{...filter,receivedFrom:now}))?.rows).toHaveLength(2);
+  await confirm(eventA,companyB,1);
+  await commands.recordBeneficiary(internal,eventB,{kind:'CLEARED',requestId:randomUUID(),expectedRevision:1,organizationId:null,reason:'受益企業の確認を解除'});
+  expect((await reader.supportReport(ids.tenant,scopedActor,filter))?.rows).toEqual([]);
+  await expect(reader.supportReport(ids.tenant,scopedActor,{...filter,receivedUntil:'2027-01-01T00:00:00Z'})).rejects.toMatchObject({code:'INVALID_INPUT'});
+ });
+ it('requires existing Web source access and uses only current unambiguous receipt association',async()=>{
+  const serviceGrant=await grant('SERVICE');
+  const receipt=randomUUID();
+  await db.admin.query(`insert into factact.public_support_receipts(id,tenant_id,service_id,submission_id,company_name,department,contact_name,email,phone,category,description,privacy_notice_version)
+    values($1,$2,$3,$4,'synthetic','','synthetic','a@example.invalid','03-0000-0011','PC','synthetic','v1')`,[receipt,ids.tenant,ids.service,randomUUID()]);
+  await db.admin.query('insert into factact.public_support_receipt_links(tenant_id,receipt_id,event_id,actor_operator_id,recorded_at) values($1,$2,$3,$4,$5)',[ids.tenant,receipt,eventA,ids.operator,now]);
+  let result=await reader.supportReport(ids.tenant,scopedActor,filter);
+  expect(result?.rows.find(r=>r.workId===workA)).toMatchObject({callerPhone:null,webReportedPhone:null,webReportedCategory:null});
+  await grant('SERVICE',null,null,{operations:['CREATE']});
+  result=await reader.supportReport(ids.tenant,scopedActor,filter);
+  expect(result?.rows.find(r=>r.workId===workA)).toMatchObject({callerPhone:null,webReportedPhone:'03-0000-0011',webReportedCategory:'PC'});
+  const second=randomUUID();
+  await db.admin.query(`insert into factact.public_support_receipts(id,tenant_id,service_id,submission_id,company_name,department,contact_name,email,phone,category,description,privacy_notice_version)
+    values($1,$2,$3,$4,'synthetic','','synthetic','b@example.invalid','03-0000-0012','NETWORK','synthetic','v1')`,[second,ids.tenant,ids.service,randomUUID()]);
+  await db.admin.query('insert into factact.public_support_receipt_links(tenant_id,receipt_id,event_id,actor_operator_id,recorded_at) values($1,$2,$3,$4,$5)',[ids.tenant,second,eventA,ids.operator,now]);
+  expect((await reader.supportReport(ids.tenant,scopedActor,filter))?.rows.find(r=>r.workId===workA)).toMatchObject({webReportedPhone:null,webReportedCategory:null});
+  await db.admin.query("update factact.scoped_actor_grants set status='REVOKED',revoked_at=$2,revoked_by_operator_id=$3,revocation_reason='report revoke' where id=$1",[serviceGrant,now,ids.operator]);
+  expect(await reader.supportReport(ids.tenant,scopedActor,filter)).toBeNull();
+ });
+});
