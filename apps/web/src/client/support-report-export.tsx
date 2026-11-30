@@ -32,7 +32,7 @@ export function SupportReportExport({csrf,serviceId,disabled}:{csrf:string;servi
    <p>選択中のサービスの受付日を指定してください（日本時間・最大31日、500件）。支援対象が確定した閲覧可能なWorkが対象です。</p>
    <label>受付日（開始）<input type="date" value={from} disabled={disabled||busy} onChange={e=>setFrom(e.target.value)}/></label>
    <label>受付日（終了・当日を含む）<input type="date" value={to} disabled={disabled||busy} onChange={e=>setTo(e.target.value)}/></label>
-   <p>未保存の発信番号・分類は空欄です。現在の顧客登録番号を発信番号として出力しません。</p>
+   <p>受付時に記録した発信番号・分類を出力します。未記録は空欄、現在の顧客登録番号では代用しません。</p>
    {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
    <button disabled={disabled||busy||!valid}>{busy?'出力中…':'Excel出力（.xlsx）'}</button>
   </form>}

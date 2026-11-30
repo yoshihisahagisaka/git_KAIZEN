@@ -4,7 +4,7 @@ import {buildSupportReportXlsx} from '../../apps/web/src/server/support-report-x
 import type {SupportReport} from '../../packages/application/src/support-report-contract.js';
 const report:SupportReport={serviceId:'synthetic-service',receivedFrom:'2026-11-01T00:00:00+09:00',receivedUntil:'2026-12-01T00:00:00+09:00',asOf:'2026-11-30T00:00:00Z',rows:[{
  inquiryId:'synthetic-event',workId:'synthetic-work',receivedAt:'2026-11-02T03:04:05Z',ownerName:'担当者',callerName:'顧客',
- callerOrganization:'合成会社',beneficiaryOrganization:'合成会社',callerPhone:null,webReportedPhone:'03-0000-0000',webReportedCategory:'PC',
+ callerOrganization:'合成会社',beneficiaryOrganization:'合成会社',callerPhone:'09000000001',intakeChannel:'PHONE',intakeCategory:'NETWORK',webReportedPhone:'03-0000-0000',webReportedCategory:'PC',
  inquiryText:'=1+1 & <test> _x000A_',latestResponse:'@SUM(1,2)',status:'IN_PROGRESS',waiting:false,
  nextAction:'確認',followUpAt:null,latestEscalation:null,completedAt:null,completionOutcome:null,completionReason:null,
 }]};
@@ -27,16 +27,16 @@ describe('bounded SUPPORT workbook',()=>{
   const f=unpack(buildSupportReportXlsx(report));
   expect([...f.keys()]).toEqual(['[Content_Types].xml','_rels/.rels','xl/workbook.xml','xl/_rels/workbook.xml.rels','xl/styles.xml','xl/worksheets/sheet1.xml','xl/worksheets/sheet2.xml']);
   const sheet=f.get('xl/worksheets/sheet1.xml')!;
-  expect(sheet).toContain('03-0000-0000');expect(sheet).toContain('2026-11-02 12:04:05');
+  expect(sheet).toContain('03-0000-0000');expect(sheet).toContain('09000000001');expect(sheet).toContain('ネットワーク');expect(sheet).toContain('2026-11-02 12:04:05');
   expect(sheet).toContain('=1+1 &amp; &lt;test&gt; _x005F_x000A_');
   expect(sheet).toContain('@SUM(1,2)');expect(sheet).toContain('t="inlineStr"');
   expect(sheet).not.toMatch(/<f(?:\s|>)/);
-  expect(sheet).toContain('<autoFilter ref="A1:S2"/>');
+  expect(sheet).toContain('<autoFilter ref="A1:U2"/>');
   expect(f.get('xl/worksheets/sheet2.xml')).toContain('受付原本に未保存');
  });
  it('returns a valid empty report and rejects oversized cells and rows',()=>{
   const f=unpack(buildSupportReportXlsx({...report,rows:[]}));
-  expect(f.get('xl/worksheets/sheet1.xml')).toContain('A1:S1');
+  expect(f.get('xl/worksheets/sheet1.xml')).toContain('A1:U1');
   expect(()=>buildSupportReportXlsx({...report,rows:Array.from({length:501},()=>report.rows[0]!)})).toThrow(RangeError);
   expect(()=>buildSupportReportXlsx({...report,rows:[{...report.rows[0]!,inquiryText:'a'.repeat(32768)}]})).toThrow(RangeError);
  });

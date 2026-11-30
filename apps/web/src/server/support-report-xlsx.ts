@@ -6,9 +6,10 @@ const NS='http://schemas.openxmlformats.org/spreadsheetml/2006/main';
 const REL='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const XML='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const MAX_XML_BYTES=24*1024*1024;
-export const SUPPORT_REPORT_HEADERS=['問い合わせID','Work ID','受付日時（JST）','現在の担当者','発信番号','問い合わせ者の現在の所属','問い合わせ者の現在の氏名','確認済み支援対象企業','Web申告電話番号','Web申告分類','問い合わせ内容','最新の対応内容','対応状況','次の対応','次回確認予定（JST）','最新のエスカレーション記録','完了日時（JST）','完了結果','完了理由'] as const;
-const widths=[38,38,23,22,20,28,22,28,22,18,45,55,22,38,23,45,23,20,38];
+export const SUPPORT_REPORT_HEADERS=['問い合わせID','Work ID','受付日時（JST）','現在の担当者','受付経路','発信番号（受付記録）','問い合わせ分類（受付担当者）','問い合わせ者の現在の所属','問い合わせ者の現在の氏名','確認済み支援対象企業','Web申告電話番号','Web申告分類','問い合わせ内容','最新の対応内容','対応状況','次の対応','次回確認予定（JST）','最新のエスカレーション記録','完了日時（JST）','完了結果','完了理由'] as const;
+const widths=[38,38,23,22,18,20,24,28,22,28,22,18,45,55,22,38,23,45,23,20,38];
 const status={OPEN:'受付済み',IN_PROGRESS:'対応中',COMPLETED:'完了'} as const;
+const channel={PHONE:'電話',WEB:'Web',OTHER:'その他',UNKNOWN:'不明・未確認'} as const;
 const category:Record<string,string>={PC:'PC',NETWORK:'ネットワーク',PRINTER:'複合機・プリンター',PHONE:'電話',OTHER:'その他'};
 const outcome:Record<string,string>={RESOLVED:'解決',NOT_ELIGIBLE:'支援対象外',WITHDRAWN:'取り下げ',FORMALLY_TRANSFERRED:'正式引継ぎ',OTHER_RESPONSIBILITY_ENDED:'その他の責任終了',COMPLETED:'完了',NO_ACTION_REQUIRED:'対応不要'};
 
@@ -48,7 +49,7 @@ function zip(entries:readonly (readonly [string,string])[]):Buffer{
 export function buildSupportReportXlsx(report:SupportReport):Buffer{
  if(report.rows.length>SUPPORT_REPORT_LIMIT)throw new RangeError('Report row limit');
  const rows=[SUPPORT_REPORT_HEADERS,...report.rows.map(r=>[
-  r.inquiryId,r.workId,jst(r.receivedAt),r.ownerName,r.callerPhone??'',r.callerOrganization??'',r.callerName??'',r.beneficiaryOrganization??'',
+  r.inquiryId,r.workId,jst(r.receivedAt),r.ownerName,r.intakeChannel?channel[r.intakeChannel]:'',r.callerPhone??'',r.intakeCategory?category[r.intakeCategory]:'',r.callerOrganization??'',r.callerName??'',r.beneficiaryOrganization??'',
   r.webReportedPhone??'',r.webReportedCategory?category[r.webReportedCategory]??r.webReportedCategory:'',
   r.inquiryText,r.latestResponse??'',status[r.status]+(r.waiting?'（回答・対応待ち）':''),
   r.nextAction,jst(r.followUpAt),r.latestEscalation??'',jst(r.completedAt),
@@ -56,7 +57,8 @@ export function buildSupportReportXlsx(report:SupportReport):Buffer{
  ])];
  const notes=[['項目','内容'],['対象サービスID',report.serviceId],['受付期間（JST）開始・含む',jst(report.receivedFrom)],['受付期間（JST）終了・含まない',jst(report.receivedUntil)],['出力時点（JST）',jst(report.asOf)],['件数',String(report.rows.length)],
   ['対象','現在の閲覧権限がある、支援対象企業が確定したWork。受付のみ・支援対象未確定・支援先変更履歴のある案件は含みません。'],
-  ['発信番号','現行の着信検索では受付原本に未保存のため空欄。登録電話番号やWeb申告番号で代用しません。'],
+  ['発信番号','受付担当者が記録した今回の発信番号（未確認の観測情報）。受付原本に未保存・不明・非通知の場合は空欄。登録番号やWeb申告番号で代用しません。'],
+  ['問い合わせ分類','受付担当者が明示的に選択した分類。未分類・既存未記録は空欄。Web申告分類とは別の項目です。'],
   ['Web申告','閲覧権限があり、現在の関連受付が1件だけの場合に限り電話番号・分類を表示。実際の発信番号や分類の確定情報ではありません。'],
   ['氏名・所属','現在の登録情報。独立したREGISTRY READがあり、問い合わせ者の現在の所属が支援対象企業と一致する場合のみ氏名・所属を表示。'],
   ['対応内容・エスカレーション','最新の有効な対応記録と最新の依頼・回答記録。下書き・訂正前の文言は出力しません。全履歴はFACTACTで確認してください。'],
