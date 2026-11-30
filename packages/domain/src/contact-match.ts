@@ -42,3 +42,7 @@ export function rankMemberCandidates(input:{company:string;phone:string},members
  .sort((a,b)=>Number(b.phoneMatch)-Number(a.phoneMatch)||ranks[b.nameEvidence]-ranks[a.nameEvidence]||a.name.localeCompare(b.name,'ja')||a.organizationId.localeCompare(b.organizationId))
  .slice(0,limit);
 }
+
+/** Phone ownership is a hint, even after Contact Point verification. */
+export interface PersonPhoneCandidate {personId:string;displayName:string;verificationState:'UNVERIFIED'|'VERIFIED'}
+export interface PersonPhoneCandidates {organizationPhoneMatch:boolean;items:PersonPhoneCandidate[];tooMany:boolean}
