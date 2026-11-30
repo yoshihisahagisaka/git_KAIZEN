@@ -1,5 +1,5 @@
 import {KnowledgeCapture} from './knowledge-capture.js';
-import {KnowledgeLibrary} from './knowledge-library.js';
+import {KnowledgeNavigation,KnowledgeReference} from './knowledge-navigation.js';
 import {SupportReportExport} from './support-report-export.js';
 import {RelatedInquiries} from './related-inquiries.js';
 import {WorkPublicReceipts} from './work-public-receipts.js';
@@ -437,7 +437,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
   }
 
   return <div className="scoped-support-layout">
-    <nav aria-label="許可された対応" className="scoped-support-navigation"><strong>SUPPORT</strong><p>許可された対応のみ表示しています。</p></nav>
+    <nav aria-label="許可された対応" className="scoped-support-navigation"><strong>SUPPORT</strong><p>許可された対応のみ表示しています。</p><KnowledgeNavigation csrf={csrf} revision={knowledgeRevision} disabled={writeBusy}/></nav>
     <div className="page-content scoped-support-content">
       <div className="scoped-support-heading"><div><h1>問い合わせ・対応状況</h1><p>許可された案件の確認と対応記録ができます。</p></div>
         <button className="secondary" disabled={busy||writeBusy} onClick={()=>{if(!responseText.trim()&&!lifecycleMode||window.confirm('未保存の入力を破棄しますか？')){selectWork(null);setRevision(r=>r+1);}}}>一覧を更新</button></div>
@@ -450,7 +450,6 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
        }}/>
       {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
       {serviceId&&<SupportReportExport key={'support-report:'+serviceId} csrf={csrf} serviceId={serviceId} disabled={contextLocked}/>}
-      {serviceId&&<KnowledgeLibrary key={'knowledge:'+serviceId} csrf={csrf} serviceId={serviceId} revision={knowledgeRevision} disabled={writeBusy}/>}
       <ContactManagement csrf={csrf} disabled={contextLocked}/>
       <ScopedRegistryReviewUI csrf={csrf}/>
       {error&&<p role="alert">{error}</p>}
@@ -478,6 +477,7 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
                 <RelatedInquiries key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy}
                  onOpen={id=>{if(writeInFlight.current)return;if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return;selectWork(id);}}/>
                  <ProcedurePageReference workId={detail.workId}/>
+                <KnowledgeReference key={'knowledge-ref:'+detail.workId} csrf={csrf} serviceId={detail.serviceId} workId={detail.workId} disabled={writeBusy||detailBusy}/>
                 {detail.registryOrganizationId&&<ScopedRegistryContext csrf={csrf}
                   key={`${detail.workId}:${detail.registryOrganizationId}`} work={detail}/>}
                 {writeNotice&&<p role="status" className="scoped-write-notice">{writeNotice}</p>}

@@ -1,4 +1,4 @@
-import type {KnowledgeDraft,KnowledgeReviewInput,KnowledgePage,KnowledgeMode,KnowledgeStatus} from '../../../../../packages/application/src/knowledge-workspace-contract.js';
+import type {KnowledgeDraft,KnowledgeReviewInput,KnowledgePage,KnowledgeMode,KnowledgeStatus,KnowledgeServicePage} from '../../../../../packages/application/src/knowledge-workspace-contract.js';
 import {SUPPORT_REPORT_LIMIT,validSupportReportPeriod,type SupportReport,type SupportReportFilter,type SupportReportRow} from '../../../../../packages/application/src/support-report-contract.js';
 import type {ContactLifecycleInput,ContactLifecycleQueuePage} from '../../../../../packages/application/src/contact-point-lifecycle-contract.js';
 import type {AffiliatedPersonInput,AffiliatedPersonQueuePage} from '../../../../../packages/application/src/affiliated-person-contract.js';
@@ -1727,13 +1727,39 @@ export class PgScopedAccessReader {
     and n.kind='RESPONSE_CORRECTION' and n.notes->>'supersedesRecordId'=r.id::text)`,[tenantId,workId,recordId]);
   return q.rowCount===1;
  }
+
+ /** Independent Knowledge navigation; never infer SUPPORT access from a knowledge grant. */
+ async knowledgeServices(tenantId:string,actorId:string,cursor:string|null):Promise<KnowledgeServicePage>{
+  if(![tenantId,actorId].every(id=>z.uuid().safeParse(id).success)||(cursor&&!z.uuid().safeParse(cursor).success))
+   return {items:[],nextCursor:null};
+  const at=this.clock.now();
+  return withTenant(this.pool,tenantId,async db=>{
+   const {rows}=await db.query<{id:string;name:string}>(`
+    select s.id,s.name from factact.services s
+    join factact.tenants t on t.id=s.tenant_id and t.status='ACTIVE'
+    join factact.operators a on a.tenant_id=s.tenant_id and a.id=$2 and a.status='ACTIVE'
+      and a.read_authority_mode='SCOPED' and not a.request_portal_only
+    join factact.contract_profiles c on c.tenant_id=s.tenant_id and c.service_id=s.id and c.status='ACTIVE'
+      and c.effective_from<=$3::timestamptz and (c.effective_to is null or c.effective_to>$3::timestamptz)
+    where s.tenant_id=$1 and s.status='ACTIVE' and ($4::uuid is null or s.id>$4)
+      and (select count(*) from factact.contract_profiles c2 where c2.tenant_id=s.tenant_id and c2.service_id=s.id
+       and c2.status='ACTIVE' and c2.effective_from<=$3::timestamptz and (c2.effective_to is null or c2.effective_to>$3::timestamptz))=1
+      and exists(select 1 from factact.scoped_actor_grants g where g.tenant_id=s.tenant_id and g.actor_operator_id=a.id
+       and g.service_id=s.id and g.contract_profile_id=c.id and g.scope_kind='SERVICE'
+       and g.object_kind='KNOWLEDGE' and 'READ'=any(g.operations) and g.status='ACTIVE'
+       and g.effective_from<=$3::timestamptz and (g.effective_until is null or g.effective_until>$3::timestamptz))
+    order by s.id limit 21`,[tenantId,actorId,at,cursor]);
+   const items=rows.slice(0,20);return {items,nextCursor:rows.length>20?items.at(-1)?.id??null:null};
+  },true);
+ }
+
  async knowledgeWorkCapability(tenantId:string,actorId:string,workId:string){
   const at=this.clock.now();
   return withTenant(this.pool,tenantId,async db=>{
    const w=await this.authorizedSupportWork(db,tenantId,actorId,workId,at);
    if(!w)return null;
    const ctx=await this.knowledgeContext(db,tenantId,actorId,w.service_id,at);
-   return {canCreate:!!ctx?.canCreate&&ctx.contractId===w.contract_profile_id};
+   return {canRead:!!ctx&&ctx.contractId===w.contract_profile_id,canCreate:!!ctx?.canCreate&&ctx.contractId===w.contract_profile_id};
   },true);
  }
  async knowledgePropose(tenantId:string,actorId:string,workId:string,input:KnowledgeDraft){
@@ -1798,7 +1824,7 @@ export class PgScopedAccessReader {
     reviewedAt:r.reviewed_at?.toISOString()??null,reviewReason:mode==='APPROVED'?null:r.reason,
     sourceWorkId:mode==='APPROVED'?null:r.source_work_id,sourceRecordId:mode==='APPROVED'?null:r.source_record_id,
     canReview:mode==='REVIEW'&&ctx.canReview,canRetire:mode==='APPROVED'&&ctx.canReview}));
-   return {items,nextCursor:rows.length>20?items.at(-1)?.id??null:null,canReview:ctx.canReview};
+   return {items,nextCursor:rows.length>20?items.at(-1)?.id??null:null,canReview:ctx.canReview,canOwn:ctx.support};
   },true);
  }
  async knowledgeReview(tenantId:string,actorId:string,candidateId:string,input:KnowledgeReviewInput){
