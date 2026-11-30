@@ -1,5 +1,5 @@
 ﻿import type { Work, Evaluation, Evidence, Audit } from './join.js';
-export interface SupportEvent {id:string;tenantId:string;requestId:string;serviceId:string;contractProfileId:string;serviceRecipientId:string;createdByOperatorId:string;createdAt:string;callerInputSnapshot?:Record<string,unknown>|null}
+export interface SupportEvent {id:string;tenantId:string;requestId:string;serviceId:string;contractProfileId:string;serviceRecipientId:string;createdByOperatorId:string;createdAt:string;callerInputSnapshot?:Record<string,unknown>|null;intakeChannel?:SupportIntakeChannel|null;intakeCallerPhone?:string|null;intakeCategory?:SupportIntakeCategory|null}
 export type SupportCallerInput = {kind:'EXISTING';personId:string} | {kind:'NEW';organizationId?:string|undefined;organizationName?:string|undefined;displayName:string;email?:string|undefined;distinctPersonConfirmed:boolean};
 // Confirmed beneficiary is separate from the caller's unverified affiliation.
 // This is a human attribution record, not proof of contract eligibility or Read Authority.
@@ -61,3 +61,8 @@ export interface SupportFollowUp {id:string;tenantId:string;workId:string;reques
 export interface SupportCloseDecision {id:string;tenantId:string;workId:string;requestId:string;closeSequence:number;outcome:SupportCloseOutcome;closeReason:string;provenanceType:'HUMAN_DECISION'|'EVIDENCE'|'RULE'|'FORMAL_TRANSFER'|'OTHER';provenanceReference:string;evidenceId:string|null;guardSnapshot:Record<string,unknown>;commandPayload:Record<string,unknown>;decidedByOperatorId:string;decidedAt:string}
 export const supportActionLabels:Record<SupportNotes['action'],string>={RESTART_GUIDANCE:'PC再起動を案内',CONNECTION_GUIDANCE:'接続手順を案内',OTHER_GUIDANCE:'その他の確認・案内',NO_ACTION_REQUIRED:'確認の結果、追加対応なし'};
 export const supportResultLabels:Record<SupportNotes['result'],string>={CONNECTED:'接続できた',NOT_CONNECTED:'接続できなかった',UNCONFIRMED:'結果は未確認'};
+
+/** Reception-time operator observation. Never identity, Registry verification, or eligibility. */
+export type SupportIntakeChannel='PHONE'|'WEB'|'OTHER'|'UNKNOWN';
+export type SupportIntakeCategory='PC'|'NETWORK'|'PRINTER'|'PHONE'|'OTHER';
+export interface SupportIntakeMetadata {channel:SupportIntakeChannel;callerPhone:string|null;category:SupportIntakeCategory|null}

@@ -1,3 +1,4 @@
+import {normalizeSupportIntakeMetadata} from '../../../../packages/domain/src/support-intake-metadata.js';
 import {validSupportReportPeriod,type SupportReport,type SupportReportFilter} from '../../../../packages/application/src/support-report-contract.js';
 import {buildSupportReportXlsx,SUPPORT_REPORT_MIME} from './support-report-xlsx.js';
 import type {PublicReceiptView} from './persistence/scoped-access-reader.js';
@@ -357,13 +358,18 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
   // This intentionally accepts a new/unlisted company and a new Caller only:
   // no tenant-wide Org/Person lookup and no implicit beneficiary confirmation.
   // Caller input is not a verified identity, membership or authorization Grant.
+  const intakeMetadata=z.strictObject({
+   channel:z.enum(['PHONE','WEB','OTHER','UNKNOWN']),
+   callerPhone:z.string().max(80).nullable(),
+   category:z.enum(['PC','NETWORK','PRINTER','PHONE','OTHER']).nullable(),
+  }).refine(x=>normalizeSupportIntakeMetadata(x)!==null).optional();
   const newCaller=z.strictObject({
    kind:z.literal('NEW'),organizationName:z.string().trim().min(1).max(200),
    displayName:z.string().trim().min(1).max(200),email:z.email().optional(),
    distinctPersonConfirmed:z.literal(false),
   });
   const intakeInput=z.strictObject({
-   requestId:z.uuid(),serviceId:z.uuid(),webReceiptId:z.uuid().optional(),symptom:z.string().trim().min(1).max(4000),
+   requestId:z.uuid(),serviceId:z.uuid(),webReceiptId:z.uuid().optional(),intakeMetadata,symptom:z.string().trim().min(1).max(4000),
    caller:newCaller,decision:z.enum(['REQUIRED','NOT_APPLICABLE','DEFERRED']),
    reason:z.string().trim().max(4000),
   });
@@ -375,7 +381,7 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
   });
   if(writer.recordScopedNewCallerInOrganization){
    const inputSchema=z.strictObject({
-    requestId:z.uuid(),serviceId:z.uuid(),webReceiptId:z.uuid().optional(),symptom:z.string().trim().min(1).max(4000),
+    requestId:z.uuid(),serviceId:z.uuid(),webReceiptId:z.uuid().optional(),intakeMetadata,symptom:z.string().trim().min(1).max(4000),
     caller:z.strictObject({kind:z.literal('NEW'),organizationId:z.uuid(),
      displayName:z.string().trim().min(1).max(200),email:z.email().optional(),distinctPersonConfirmed:z.boolean()}),
     decision:z.enum(['REQUIRED','NOT_APPLICABLE','DEFERRED']),reason:z.string().trim().max(4000),
@@ -389,7 +395,7 @@ export function scopedSupportRoutes(reader:ScopedSupportReader,
   }
   if(writer.recordScopedExistingCallerIntake){
    const existingInput=z.strictObject({
-    requestId:z.uuid(),serviceId:z.uuid(),webReceiptId:z.uuid().optional(),
+    requestId:z.uuid(),serviceId:z.uuid(),webReceiptId:z.uuid().optional(),intakeMetadata,
     symptom:z.string().trim().min(1).max(4000),
     caller:z.strictObject({kind:z.literal('EXISTING'),personId:z.uuid()}),
     decision:z.enum(['REQUIRED','NOT_APPLICABLE','DEFERRED']),
