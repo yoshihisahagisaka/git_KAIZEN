@@ -1,6 +1,8 @@
 import {test,expect,type Page} from '@playwright/test';
 import type {Server} from 'node:http';
 import {randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {inflateRawSync} from 'node:zlib';
 import {fileURLToPath} from 'node:url';
 import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
 import {PgPublicSupportReceiptStore} from '../../apps/web/src/server/persistence/public-support-receipt.js';
@@ -1125,6 +1127,9 @@ test('B6 imported company, two registered people, shared and corrected phones, C
   const form=intake.locator('section[aria-label="登録済み問い合わせ者の受付"]');
   await expect(form.getByLabel('問い合わせ者',{exact:true})).toHaveValue(personA);
   expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline);
+  await expect(form.getByLabel('受付経路')).toHaveValue('PHONE');
+  await expect(form.getByLabel('今回の発信番号（不明・非通知は空欄）')).toHaveValue('09000000012');
+  await form.getByLabel('問い合わせ分類').selectOption('PC');
   await form.getByLabel('問い合わせ内容').fill('B6着信の合成PC相談');
   await form.getByRole('button',{name:'受付して対応を開始'}).click();
   await expect(intake.getByText(/受付記録を作成しました。/)).toBeVisible();
@@ -1136,6 +1141,8 @@ test('B6 imported company, two registered people, shared and corrected phones, C
   await expect(target.getByText(/支援対象企業の確認記録を保存しました/)).toBeVisible();
   const received=(await db.admin.query('select id from factact.support_events where created_by_operator_id=$1',[scopedActor])).rows;
   expect(received).toHaveLength(1);
+  expect((await db.admin.query('select intake_channel,intake_caller_phone,intake_category from factact.support_events where id=$1',[received[0]!.id])).rows)
+   .toEqual([{intake_channel:'PHONE',intake_caller_phone:'09000000012',intake_category:'PC'}]);
   const workAfter=(await db.admin.query('select id,status from factact.work order by id')).rows;
   expect(workAfter).toHaveLength(baseline.length+1);
   const receiptId=randomUUID();
@@ -1143,7 +1150,23 @@ test('B6 imported company, two registered people, shared and corrected phones, C
    {submissionId:receiptId,company,department:'合成',name:'B6合成担当者A',email:'b6@example.invalid',phone:'090-0000-0012',category:'PC',description:'B6 Web合成相談',privacyConsent:true});
   const webContext=await browser.newContext({storageState:await page.context().storageState()});
   try{
-   const webPage=await webContext.newPage();await webPage.goto(origin);
+   const webPage=await webContext.newPage();webPage.on('dialog',d=>void d.accept());await webPage.goto(origin);
+   const exportPanel=webPage.locator('section[aria-label="問い合わせ対応実績のExcel出力"]');
+   await exportPanel.getByRole('button',{name:'出力条件を指定'}).click();
+   await exportPanel.getByLabel('受付日（開始）').fill('2026-11-09');
+   await exportPanel.getByLabel('受付日（終了・当日を含む）').fill('2026-11-09');
+   const [download]=await Promise.all([webPage.waitForEvent('download'),exportPanel.getByRole('button',{name:'Excel出力（.xlsx）'}).click()]);
+   expect(download.suggestedFilename()).toMatch(/\.xlsx$/);
+   const filePath=await download.path();if(!filePath)throw Error('Missing synthetic XLSX');
+   const bytes=await readFile(filePath);let reportSheet='';
+   for(let off=0;bytes.readUInt32LE(off)===0x04034b50;){
+    const size=bytes.readUInt32LE(off+18),nameLength=bytes.readUInt16LE(off+26),extra=bytes.readUInt16LE(off+28);
+    const name=bytes.subarray(off+30,off+30+nameLength).toString(),start=off+30+nameLength+extra;
+    if(name==='xl/worksheets/sheet1.xml')reportSheet=inflateRawSync(bytes.subarray(start,start+size)).toString();
+    off=start+size;
+   }
+   expect(reportSheet).toContain('B6着信の合成PC相談');
+   expect(reportSheet).toContain('09000000012');expect(reportSheet).toContain('問い合わせ分類（受付担当者）');
    const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
    const row=web.getByRole('listitem').filter({hasText:'B6 Web合成相談'});
    await expect(row).toHaveCount(1);await row.getByRole('button',{name:'顧客照合へ'}).click();

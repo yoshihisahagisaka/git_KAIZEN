@@ -1743,9 +1743,9 @@ export class PgScopedAccessReader {
     const {rows:details}=await db.query<{
      received_at:Date;owner_name:string;caller_name:string|null;caller_organization:string|null;beneficiary_organization:string|null;
      inquiry_text:string|null;latest_response:string|null;closed_at:Date|null;outcome:string|null;close_reason:string|null;
-     latest_escalation:string|null;
+     latest_escalation:string|null;intake_channel:SupportReportRow['intakeChannel'];intake_category:SupportReportRow['intakeCategory'];intake_caller_phone:string|null;
     }>(`
-     select e.created_at as received_at,owner.display_name as owner_name,
+     select e.created_at as received_at,owner.display_name as owner_name,e.intake_channel,e.intake_category,e.intake_caller_phone,
       p.display_name as caller_name,caller_org.name as caller_organization,beneficiary_org.name as beneficiary_organization,
       obs.content_text as inquiry_text,response.notes->>'responseText' as latest_response,
       w.closed_at,w.outcome,case when w.status='COMPLETED' then close_decision.close_reason end as close_reason,
@@ -1787,7 +1787,7 @@ export class PgScopedAccessReader {
     }
     report.push({inquiryId:work.support_event_id,workId:work.work_id,receivedAt:d.received_at.toISOString(),
      ownerName:d.owner_name,callerName:d.caller_name,callerOrganization:d.caller_organization,
-     beneficiaryOrganization:d.beneficiary_organization,callerPhone:null,webReportedPhone,webReportedCategory,
+     beneficiaryOrganization:d.beneficiary_organization,callerPhone:d.intake_caller_phone,intakeChannel:d.intake_channel,intakeCategory:d.intake_category,webReportedPhone,webReportedCategory,
      inquiryText:d.inquiry_text??'',latestResponse:d.latest_response,status:work.status,waiting:work.waiting,
      nextAction:work.next_action,followUpAt:work.follow_up_at?.toISOString()??null,
      latestEscalation:d.latest_escalation,completedAt:work.status==='COMPLETED'?d.closed_at?.toISOString()??null:null,

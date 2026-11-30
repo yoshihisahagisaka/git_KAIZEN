@@ -1,3 +1,5 @@
+import {IntakeMetadataFields,initialIntakeMetadata} from './intake-metadata-fields.js';
+import {normalizeSupportIntakeMetadata} from '../../../../packages/domain/src/support-intake-metadata.js';
 import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-reception.js';
 import {WebReceiptList} from './web-receipt-list.js';
 import type {PublicReceiptView} from '../server/persistence/scoped-access-reader.js';
@@ -14,10 +16,13 @@ type Decision='REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';
 interface PendingReceipt {eventId:string;createdAt:string;callerName:string;organizationName:string;symptom:string;canStart:boolean}
 interface PendingPage {items:PendingReceipt[];nextCursor:string|null}
 
-function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConfirmed,initialOrganization,initialCompany,initialWebReceipt,onWebReceiptRegistered,initialPersonHint}:{csrf:string;serviceId:string;open:boolean;onOpenChange:(open:boolean)=>void;onBeneficiaryConfirmed?:()=>void;initialOrganization?:{id:string;name:string};initialCompany?:string;initialWebReceipt?:PublicReceiptView;onWebReceiptRegistered?:()=>void;initialPersonHint?:ReceptionPersonHint}){
+function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConfirmed,initialOrganization,initialCompany,initialWebReceipt,onWebReceiptRegistered,initialPersonHint,initialCti=null}:{csrf:string;serviceId:string;open:boolean;onOpenChange:(open:boolean)=>void;onBeneficiaryConfirmed?:()=>void;initialOrganization?:{id:string;name:string};initialCompany?:string;initialWebReceipt?:PublicReceiptView;onWebReceiptRegistered?:()=>void;initialPersonHint?:ReceptionPersonHint;initialCti?:CtiReceptionHint|null}){
  const [mode,setMode]=useState<'NEW'|'EXISTING'>(initialOrganization?'EXISTING':'NEW');
  const [organizationName,setOrganizationName]=useState(initialCompany??initialWebReceipt?.company??''),[displayName,setDisplayName]=useState(initialWebReceipt?.name??'');
  const [email,setEmail]=useState(initialWebReceipt?.email??''),[symptom,setSymptom]=useState(initialWebReceipt?.description??'');
+ const [metadata,setMetadata]=useState(()=>initialIntakeMetadata(initialCti,!!initialWebReceipt));
+ useEffect(()=>{if(open)setMetadata(initialIntakeMetadata(initialCti,!!initialWebReceipt));},[open,initialCti,initialWebReceipt?.id]);
+ const metadataValid=normalizeSupportIntakeMetadata(metadata)!==null;
  const [decision,setDecision]=useState<Decision>('REQUIRED');
  const [reason,setReason]=useState('');
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -64,9 +69,9 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
  };
  async function submit(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
-  if(pending.current||busy||!serviceId)return;
+  if(pending.current||busy||!serviceId||!metadataValid)return;
   const payload={
-   serviceId,symptom:symptom.trim(),
+   serviceId,symptom:symptom.trim(),intakeMetadata:metadata,
    ...(initialWebReceipt
     ?{webReceiptId:initialWebReceipt.id}:{ }),
    caller:{kind:'NEW',organizationName:organizationName.trim(),
@@ -124,6 +129,7 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
     <label htmlFor="scoped-intake-email">メールアドレス（任意）</label>
     <input id="scoped-intake-email" inputMode="email" value={email} disabled={busy}
      onChange={event=>changed(()=>setEmail(event.target.value))}/>
+    <IntakeMetadataFields value={metadata} onChange={v=>changed(()=>setMetadata(v))} disabled={busy} web={!!initialWebReceipt} {...(initialWebReceipt?{webCategory:initialWebReceipt.category}:{})}/>
     <label htmlFor="scoped-intake-symptom">問い合わせ内容</label>
     <textarea id="scoped-intake-symptom" value={symptom} maxLength={4000} disabled={busy}
      onChange={event=>changed(()=>setSymptom(event.target.value))}/>
@@ -140,10 +146,10 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
       onChange={event=>changed(()=>setReason(event.target.value))}/>
     </>}
     <button type="submit" disabled={busy||!serviceId||!organizationName.trim()||
-     !displayName.trim()||!symptom.trim()||(decision==='NOT_APPLICABLE'&&!reason.trim())||!!receipt}>{decision==='REQUIRED'?'受付して対応を開始':decision==='DEFERRED'?'受付のみ':'対応不要として受付'}</button>
+     !displayName.trim()||!symptom.trim()||!metadataValid||(decision==='NOT_APPLICABLE'&&!reason.trim())||!!receipt}>{decision==='REQUIRED'?'受付して対応を開始':decision==='DEFERRED'?'受付のみ':'対応不要として受付'}</button>
    </form>}
    {mode==='EXISTING'&&!receipt&&
-    <ScopedExistingCallerForm csrf={csrf} serviceId={serviceId}
+    <ScopedExistingCallerForm csrf={csrf} serviceId={serviceId} metadata={metadata} onMetadataChange={setMetadata} {...(initialWebReceipt?{webCategory:initialWebReceipt.category}:{})}
      {...(initialWebReceipt
       ?{webReceiptId:initialWebReceipt.id}:{})} {...(initialWebReceipt?{initialContact:{name:initialWebReceipt.name,email:initialWebReceipt.email,description:initialWebReceipt.description}}:{})} {...(initialOrganization?{initialOrganization}:{})}
      {...(initialPersonHint?{initialPersonHint}:{})}
@@ -268,7 +274,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
     :cti?.kind==='NUMBER'
      ?{initialQuery:{company:'',phone:cti.phone}}
      :{})} csrf={csrf} serviceId={service.id} hidden={open||!!activeWork} returnRevision={returnRevision} disabled={contextLocked} onSelectWork={onSelectWork} onNew={(organization,company,personHint)=>{setInitial(organization?{organization,...(personHint?{personHint}:{})}:{company});setFormVersion(n=>n+1);setOpen(true);}}/>}
-  {service?.canReceive&&<ScopedSupportIntake key={'support-intake:'+service.id+':'+formVersion} csrf={csrf} serviceId={service.id}
+  {service?.canReceive&&<ScopedSupportIntake key={'support-intake:'+service.id+':'+formVersion} csrf={csrf} serviceId={service.id} initialCti={cti}
    {...(webReceipt?{initialWebReceipt:webReceipt}:{})}
    onWebReceiptRegistered={()=>{
     setWebReceipt(null);setQueueVersion(n=>n+1);

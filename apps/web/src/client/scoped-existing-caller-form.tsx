@@ -1,3 +1,6 @@
+import type {SupportIntakeMetadata} from '../../../../packages/domain/src/support.js';
+import {normalizeSupportIntakeMetadata} from '../../../../packages/domain/src/support-intake-metadata.js';
+import {IntakeMetadataFields} from './intake-metadata-fields.js';
 import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api} from './api.js';
 import type {ReceptionPersonHint} from './member-reception-lookup.js';
@@ -13,9 +16,10 @@ type Decision='REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';
 /** Existing Caller lookup is separate from membership/beneficiary decisions.
  * Only authorized service recipients and Registry-visible Person IDs arrive
  * through the existing scoped endpoints. Server rechecks in same write txn. */
-export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrganization,initialContact,webReceiptId,initialPersonHint}:{
- csrf:string;serviceId:string;onReceived:(receipt:Receipt)=>void;initialOrganization?:Org;webReceiptId?:string;initialContact?:{name:string;email:string;description:string};initialPersonHint?:ReceptionPersonHint;
+export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrganization,initialContact,webReceiptId,initialPersonHint,metadata,onMetadataChange,webCategory}:{
+ csrf:string;serviceId:string;onReceived:(receipt:Receipt)=>void;initialOrganization?:Org;webReceiptId?:string;initialContact?:{name:string;email:string;description:string};initialPersonHint?:ReceptionPersonHint;metadata:SupportIntakeMetadata;onMetadataChange:(value:SupportIntakeMetadata)=>void;webCategory?:string;
 }){
+ const metadataValid=normalizeSupportIntakeMetadata(metadata)!==null;
  const [orgQuery,setOrgQuery]=useState(''),[search,setSearch]=useState('');
  const [orgs,setOrgs]=useState<Org[]>([]),[orgCursor,setOrgCursor]=useState<string|null>(null);
  const [orgId,setOrgId]=useState('');
@@ -101,11 +105,11 @@ export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrgan
  }
  async function submit(event:FormEvent<HTMLFormElement>){
   event.preventDefault();
-  if(sending.current||busy||loading||peopleLoading||peopleFailed||!serviceId||!orgId||!personId||!symptom.trim()||(decision==='NOT_APPLICABLE'&&!reason.trim())||(personId==='NEW'&&!newName.trim()))
+  if(sending.current||busy||loading||peopleLoading||peopleFailed||!serviceId||!orgId||!personId||!metadataValid||!symptom.trim()||(decision==='NOT_APPLICABLE'&&!reason.trim())||(personId==='NEW'&&!newName.trim()))
    return;
   const payload={
    ...(webReceiptId?{webReceiptId}:{}),
-   serviceId,caller:personId==='NEW'?{kind:'NEW',organizationId:orgId,displayName:newName.trim(),
+   serviceId,intakeMetadata:metadata,caller:personId==='NEW'?{kind:'NEW',organizationId:orgId,displayName:newName.trim(),
     ...(newEmail.trim()?{email:newEmail.trim()}:{}),distinctPersonConfirmed:distinct}:{kind:'EXISTING',personId},symptom:symptom.trim(),
    decision,reason:decision==='NOT_APPLICABLE'?reason.trim():decision==='REQUIRED'?'標準受付: オペレーターが確認・対応を開始することを選択':'',
   };
@@ -163,6 +167,7 @@ export function ScopedExistingCallerForm({csrf,serviceId,onReceived,initialOrgan
     </>}
     {peopleCursor&&<button className="secondary" type="button" disabled={busy}
      onClick={()=>void morePeople()}>さらに問い合わせ者候補を表示</button>}
+    <IntakeMetadataFields value={metadata} onChange={v=>changed(()=>onMetadataChange(v))} disabled={busy} web={!!webReceiptId} {...(webCategory?{webCategory}:{})}/>
     <label htmlFor="scoped-existing-symptom">問い合わせ内容</label>
     <textarea id="scoped-existing-symptom" maxLength={4000} disabled={busy}
      value={symptom} onChange={event=>changed(()=>setSymptom(event.target.value))}/>

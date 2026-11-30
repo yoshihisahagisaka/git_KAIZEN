@@ -1,3 +1,5 @@
+import {normalizeSupportIntakeMetadata} from '../../domain/src/support-intake-metadata.js';
+import type {SupportIntakeMetadata} from '../../domain/src/support.js';
 ﻿import type {Operator} from '../../domain/src/operator.js';
 import {assertRole,found,requireCondition,DomainError} from '../../domain/src/join.js';
 import type {SupportEvent,SupportWork,SupportDecision,SupportDeviceContext,SupportTargetObservation,SupportLifecycleEvent,SupportFollowUp,SupportCloseDecision,ResponseDisposition,SupportResponseDraftNotes,SupportResponseNotes,SupportBeneficiaryDecision} from '../../domain/src/support.js';
@@ -403,7 +405,7 @@ export class SupportCommands {
   * Service Recipient/Registry scope must first be verified in the same DB
   * transaction. Existing Caller identity is not a beneficiary/eligibility fact. */
  async recordScopedExistingCallerIntake(actor:Operator,input:{
-  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;
+  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;intakeMetadata?:SupportIntakeMetadata|undefined;
   caller:{kind:'EXISTING';personId:string};
   decision:'REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';reason:string;
  }):Promise<{eventId:string;workId:string|null}>{
@@ -416,7 +418,7 @@ export class SupportCommands {
   return found(value);
  }
  async recordScopedNewCallerInOrganization(actor:Operator,input:{
-  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;
+  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;intakeMetadata?:SupportIntakeMetadata|undefined;
   caller:{kind:'NEW';organizationId:string;displayName:string;email?:string|undefined;distinctPersonConfirmed:boolean};
   decision:'REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';reason:string;
  }):Promise<{eventId:string;workId:string|null}>{
@@ -429,7 +431,7 @@ export class SupportCommands {
   return found(value);
  }
  async recordScopedNewCallerIntake(actor:Operator,input:{
-  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;
+  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;intakeMetadata?:SupportIntakeMetadata|undefined;
   caller:{kind:'NEW';organizationName:string;displayName:string;email?:string|undefined;distinctPersonConfirmed:false};
   decision:'REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';reason:string;
  }):Promise<{eventId:string;workId:string|null}>{
@@ -446,9 +448,11 @@ export class SupportCommands {
  /** Receive-only is not NOT_APPLICABLE: leave Requirement Evaluation absent.
   * An intake retry cannot promote a previously deferred Event to Work. */
  private async finishScopedIntake(r:SupportRepository,a:Operator,input:{
-  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;caller:import('../../domain/src/support.js').SupportCallerInput;
+  requestId:string;serviceId:string;symptom:string;webReceiptId?:string|undefined;intakeMetadata?:SupportIntakeMetadata|undefined;caller:import('../../domain/src/support.js').SupportCallerInput;
   decision:'REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';reason:string;
  }){
+  requireCondition(!input.intakeMetadata||((input.intakeMetadata.channel==='WEB')===!!input.webReceiptId),
+   'INVALID_INPUT','Web受付との関連と受付経路を確認してください。',400);
   requireCondition(input.decision!=='DEFERRED'||input.reason.trim()==='','INVALID_TRIAGE','受付のみでは対応の判断を記録しません。',400);
   await r.lockRequest(input.requestId);
   const previous=await r.byRequest(input.requestId);
@@ -500,17 +504,19 @@ export class SupportCommands {
  private async createEventInRepo(r:SupportRepository,a:Operator,input:{
   requestId:string;personId?:string|undefined;
   caller?:import('../../domain/src/support.js').SupportCallerInput|undefined;
-  serviceId:string;symptom:string;
+  serviceId:string;symptom:string;intakeMetadata?:SupportIntakeMetadata|undefined;
  },authority:'INTERNAL'|'SCOPED'){
   requireCondition(input.symptom.trim().length>0&&input.symptom.length<=4000,'INVALID_INPUT','問い合わせ内容を入力してください。',400);
   requireCondition(!!input.personId!==!!input.caller,'INVALID_INPUT','問い合わせ者を指定してください。',400);
+  const metadata=input.intakeMetadata?normalizeSupportIntakeMetadata(input.intakeMetadata):null;
+  requireCondition(!input.intakeMetadata||!!metadata,'INVALID_INPUT','受付経路・発信番号・問い合わせ分類を確認してください。',400);
   const candidate=input.caller??{kind:'EXISTING' as const,personId:input.personId!};
   const caller=candidate.kind==='NEW'?{
    kind:'NEW' as const,organizationId:candidate.organizationId??'',organizationName:candidate.organizationName?.normalize('NFKC').trim()??'',
    displayName:candidate.displayName.normalize('NFKC').trim(),email:candidate.email?.trim().toLowerCase()??'',distinctPersonConfirmed:candidate.distinctPersonConfirmed,
   }:{kind:'EXISTING' as const,personId:candidate.personId};
   await r.lockRequest(input.requestId);const previous=await r.byRequest(input.requestId);
-  if(previous){await this.context(r,a,previous,authority);const p=found(await r.core.recipientPerson(previous.serviceRecipientId));const prior=previous.callerInputSnapshot??{kind:'EXISTING',personId:p.id};const stable=(v:Record<string,unknown>)=>JSON.stringify(v,Object.keys(v).sort());requireCondition(previous.createdByOperatorId===a.id&&stable(prior)===stable(caller)&&previous.serviceId===input.serviceId&&(await r.observation(previous.id))?.contentText===input.symptom,'RETRY_CONFLICT','同じ受付番号の内容が異なります。');return previous;}
+  if(previous){await this.context(r,a,previous,authority);const p=found(await r.core.recipientPerson(previous.serviceRecipientId));const prior=previous.callerInputSnapshot??{kind:'EXISTING',personId:p.id};const stable=(v:Record<string,unknown>)=>JSON.stringify(v,Object.keys(v).sort());requireCondition(previous.createdByOperatorId===a.id&&stable(prior)===stable(caller)&&(previous.intakeChannel??null)===(metadata?.channel??null)&&(previous.intakeCallerPhone??null)===(metadata?.callerPhone??null)&&(previous.intakeCategory??null)===(metadata?.category??null)&&previous.serviceId===input.serviceId&&(await r.observation(previous.id))?.contentText===input.symptom,'RETRY_CONFLICT','同じ受付番号の内容が異なります。');return previous;}
   const service=found(await r.core.service(input.serviceId));requireCondition(service.status==='ACTIVE','SERVICE_NOT_ACTIVE','有効なサービスを選択してください。');
   const contracts=await r.core.effectiveContracts(service.id,this.runtime.now());requireCondition(contracts.length===1,'CONTRACT_NOT_UNIQUE','有効な契約を確認してください。');
   const contract=contracts[0]!;requireCondition(contract.configurationJson.support?.enabled,'SUPPORT_NOT_AUTHORIZED','この契約では問い合わせ対応が許可されていません。',403);if(authority==='INTERNAL')assertRole(a,contract.configurationJson.support.executeRoles);
@@ -535,7 +541,7 @@ export class SupportCommands {
   }
   // Caller affiliation is a contact provenance, not proof of service eligibility.
   // Vendor, member-company and employee callers share the same SUPPORT intake.
-  const event:SupportEvent={id:this.runtime.id(),tenantId:a.tenantId,requestId:input.requestId,serviceId:service.id,contractProfileId:contract.id,serviceRecipientId:await r.core.ensureRecipient(this.runtime.id(),service.id,person.id),createdByOperatorId:a.id,createdAt:this.runtime.now(),callerInputSnapshot:caller};await this.context(r,a,event,authority);
+  const event:SupportEvent={id:this.runtime.id(),tenantId:a.tenantId,requestId:input.requestId,serviceId:service.id,contractProfileId:contract.id,serviceRecipientId:await r.core.ensureRecipient(this.runtime.id(),service.id,person.id),createdByOperatorId:a.id,createdAt:this.runtime.now(),callerInputSnapshot:caller,...(metadata?{intakeChannel:metadata.channel,intakeCallerPhone:metadata.callerPhone,intakeCategory:metadata.category}:{})};await this.context(r,a,event,authority);
   await r.insertEvent(event,{id:this.runtime.id(),tenantId:a.tenantId,supportEventId:event.id,contentText:input.symptom,sourceType:'CALLER',semanticType:'OBSERVATION',reliability:'UNVERIFIED',observedAt:event.createdAt,recordedByOperatorId:a.id,reviewPolicy:'REVIEW_FOR_EACH_INQUIRY'});
   if(caller.kind==='NEW')await this.audit(r,a,event.id,'SUPPORT_CONTACT_REGISTERED',{personId:person.id,organizationId:person.organizationId,source:'CALLER_AT_RECEPTION',reliability:'UNVERIFIED',registeredAt:event.createdAt});
   await this.audit(r,a,event.id,'SUPPORT_RECEIVED',{personId:person.id});return event;
