@@ -82,6 +82,8 @@ test('D1 synthetic SONIX operational acceptance: reception, approved procedure, 
  await grant(a.id,'REGISTRY',['READ']);await grant(a.id,'PROCEDURE',['READ']);
  await grant(b.id,'SUPPORT',['READ','UPDATE','APPROVE']);await grant(b.id,'REGISTRY',['READ']);
  await withTenant(db.runtime,ids.tenant,c=>new PgJoinRepository(c,ids.tenant).ensureOrganizationRecipient(randomUUID(),ids.service,ids.organization));
+ // Seed Person is JOINING; this synthetic caller must be ACTIVE for B5 matching.
+ await db.admin.query("update factact.people set lifecycle_status='ACTIVE' where tenant_id=$1 and id=$2",[ids.tenant,ids.person]);
  await db.admin.query("insert into factact.contact_points(id,tenant_id,person_id,display_phone,normalized_phone,source,observed_at,verification_state) values($1,$2,$3,'090-0000-0041','09000000041','synthetic',now()-interval '1 day','UNVERIFIED')",[randomUUID(),ids.tenant,ids.person]);
  const manual=await procedures.create(ids.tenant,ids.operator,{requestId:randomUUID(),scopeKind:'SERVICE',serviceId:ids.service,category:'PROCEDURE',title:'D1合成公開手順',bodyText:'【対応手順】\n1. 接続状態を確認\nhttps://example.invalid/manual',sortOrder:10,reason:'合成検証'});
  await procedures.changeStatus(ids.tenant,ids.operator,manual.id,'PUBLISHED',{requestId:randomUUID(),expectedRevision:1,reason:'合成承認'});
