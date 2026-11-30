@@ -1219,7 +1219,7 @@ describe('C1 service SUPPORT report source projection',()=>{
   expect((await reader.supportReport(ids.tenant,scopedActor,{...filter,receivedUntil:now}))?.rows).toEqual([]);
   expect((await reader.supportReport(ids.tenant,scopedActor,{...filter,receivedFrom:now}))?.rows).toHaveLength(2);
   await confirm(eventA,companyB,1);
-  await commands.recordBeneficiary(internal,eventB,{kind:'CLEARED',requestId:randomUUID(),expectedRevision:1,reason:'受益企業の確認を解除'});
+  await commands.recordBeneficiary(internal,eventB,{kind:'CLEARED',requestId:randomUUID(),expectedRevision:1,organizationId:null,reason:'受益企業の確認を解除'});
   expect((await reader.supportReport(ids.tenant,scopedActor,filter))?.rows).toEqual([]);
   await expect(reader.supportReport(ids.tenant,scopedActor,{...filter,receivedUntil:'2027-01-01T00:00:00Z'})).rejects.toMatchObject({code:'INVALID_INPUT'});
  });
