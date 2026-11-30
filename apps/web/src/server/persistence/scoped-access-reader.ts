@@ -1708,28 +1708,37 @@ export class PgScopedAccessReader {
   if(!Number.isFinite(Date.parse(at)))return null;
   return withTenant(this.pool,tenantId,async db=>{
    if(!await this.scopedCanCreateService(db,tenantId,actorId,filter.serviceId,at,'READ'))return null;
-   const {rows}=await db.query<StoredSupportWorkSummary>(`
-    select w.id as work_id,w.service_id,w.contract_profile_id,w.support_event_id,w.title,w.status,
-      w.next_action,w.waiting,w.follow_up_at,w.updated_at,w.lifecycle_revision,
-      0::integer as record_revision,beneficiary.kind as beneficiary_kind,
-      beneficiary.service_recipient_id as confirmed_recipient_id
-    from factact.work w
-    join factact.support_events event on event.tenant_id=w.tenant_id and event.id=w.support_event_id
-    join factact.contract_profiles c on c.tenant_id=w.tenant_id and c.id=w.contract_profile_id
-     and c.service_id=w.service_id and c.status='ACTIVE' and c.effective_from<=$3::timestamptz
+   // One candidate per Event; receipt-only records do not manufacture Work.
+   // The same confirmed-beneficiary boundary applies before LIMIT.
+   const {rows}=await db.query<{
+    work_id:string|null;service_id:string;contract_profile_id:string;support_event_id:string;
+    status:'OPEN'|'IN_PROGRESS'|'COMPLETED'|null;next_action:string|null;waiting:boolean|null;follow_up_at:Date|null;
+    confirmed_recipient_id:string;organization_id:string;evaluation_result:'NOT_APPLICABLE'|'REQUIRED'|null;
+    evaluated_at:Date|null;basis_summary:string|null;
+   }>(`
+    select w.id as work_id,event.service_id,event.contract_profile_id,event.id as support_event_id,w.status,
+     w.next_action,w.waiting,w.follow_up_at,beneficiary.service_recipient_id as confirmed_recipient_id,
+     org.id as organization_id,ev.result as evaluation_result,ev.evaluated_at,ev.basis_summary
+    from factact.support_events event
+    join factact.contract_profiles c on c.tenant_id=event.tenant_id and c.id=event.contract_profile_id
+     and c.service_id=event.service_id and c.status='ACTIVE' and c.effective_from<=$3::timestamptz
      and (c.effective_to is null or c.effective_to>$3::timestamptz)
     join lateral(select d.kind,d.service_recipient_id from factact.support_event_beneficiary_decisions d
-     where d.tenant_id=w.tenant_id and d.support_event_id=w.support_event_id
+     where d.tenant_id=event.tenant_id and d.support_event_id=event.id
      order by d.revision desc limit 1) beneficiary on beneficiary.kind='CONFIRMED'
-    join factact.service_recipients recipient on recipient.tenant_id=w.tenant_id and recipient.id=beneficiary.service_recipient_id
-     and recipient.service_id=w.service_id and recipient.recipient_type='ORGANIZATION' and recipient.status='ACTIVE'
-    join factact.organizations org on org.tenant_id=w.tenant_id and org.id=recipient.recipient_organization_id and org.status='ACTIVE'
-    where w.tenant_id=$1 and w.service_id=$2 and w.lane='SUPPORT'
+    join factact.service_recipients recipient on recipient.tenant_id=event.tenant_id and recipient.id=beneficiary.service_recipient_id
+     and recipient.service_id=event.service_id and recipient.recipient_type='ORGANIZATION' and recipient.status='ACTIVE'
+    join factact.organizations org on org.tenant_id=event.tenant_id and org.id=recipient.recipient_organization_id and org.status='ACTIVE'
+    left join factact.requirement_evaluations ev on ev.tenant_id=event.tenant_id and ev.support_event_id=event.id
+     and ev.requirement_code='SUPPORT_ASSISTANCE'
+    left join factact.work w on w.tenant_id=event.tenant_id and w.support_event_id=event.id and w.lane='SUPPORT'
+    where event.tenant_id=$1 and event.service_id=$2
      and event.created_at >= $4::timestamptz and event.created_at < $5::timestamptz
+     and (w.id is not null or ev.id is null or ev.result='NOT_APPLICABLE')
      and not exists(select 1 from factact.support_event_beneficiary_decisions prior
-      where prior.tenant_id=w.tenant_id and prior.support_event_id=w.support_event_id and prior.kind='CONFIRMED'
+      where prior.tenant_id=event.tenant_id and prior.support_event_id=event.id and prior.kind='CONFIRMED'
        and prior.service_recipient_id is distinct from beneficiary.service_recipient_id)
-    order by event.created_at,w.id limit $6`,[tenantId,filter.serviceId,at,filter.receivedFrom,filter.receivedUntil,SUPPORT_REPORT_LIMIT+1]);
+    order by event.created_at,event.id limit $6`,[tenantId,filter.serviceId,at,filter.receivedFrom,filter.receivedUntil,SUPPORT_REPORT_LIMIT+1]);
    if(rows.length>SUPPORT_REPORT_LIMIT)
     throw new DomainError('REPORT_LIMIT','出力件数が上限を超えました。期間を短くしてください。',409);
    const canReadWeb=await this.scopedCanCreateService(db,tenantId,actorId,filter.serviceId,at,'CREATE');
@@ -1737,9 +1746,13 @@ export class PgScopedAccessReader {
    for(const work of rows){
     if(!work.confirmed_recipient_id||!await this.authorizedInTransaction(db,actorId,{
      tenantId,serviceId:work.service_id,contractProfileId:work.contract_profile_id,
-     scope:{kind:'WORK',serviceRecipientId:work.confirmed_recipient_id,workId:work.work_id},objectKind:'SUPPORT',operation:'READ',
+     scope:work.work_id?{kind:'WORK',serviceRecipientId:work.confirmed_recipient_id,workId:work.work_id}
+      :{kind:'SERVICE_RECIPIENT',serviceRecipientId:work.confirmed_recipient_id},objectKind:'SUPPORT',operation:'READ',
     },at))continue;
-    const registryId=await this.readableRegistryOrganization(db,tenantId,actorId,work,at);
+    const registryId=await this.authorizedInTransaction(db,actorId,{
+     tenantId,serviceId:work.service_id,contractProfileId:work.contract_profile_id,
+     scope:{kind:'SERVICE_RECIPIENT',serviceRecipientId:work.confirmed_recipient_id},objectKind:'REGISTRY',operation:'READ',
+    },at)?work.organization_id:null;
     const {rows:details}=await db.query<{
      received_at:Date;owner_name:string;caller_name:string|null;caller_organization:string|null;beneficiary_organization:string|null;
      inquiry_text:string|null;latest_response:string|null;closed_at:Date|null;outcome:string|null;close_reason:string|null;
@@ -1750,11 +1763,11 @@ export class PgScopedAccessReader {
       obs.content_text as inquiry_text,response.notes->>'responseText' as latest_response,
       w.closed_at,w.outcome,case when w.status='COMPLETED' then close_decision.close_reason end as close_reason,
       escalation.description as latest_escalation
-     from factact.work w
-     join factact.support_events e on e.tenant_id=w.tenant_id and e.id=w.support_event_id
-     join factact.operators owner on owner.tenant_id=w.tenant_id and owner.id=w.work_owner_operator_id
+     from factact.support_events e
+     left join factact.work w on w.tenant_id=e.tenant_id and w.support_event_id=e.id and w.id=$4::uuid and w.lane='SUPPORT'
+     join factact.operators owner on owner.tenant_id=e.tenant_id and owner.id=coalesce(w.work_owner_operator_id,e.created_by_operator_id)
      left join factact.recipient_observations obs on obs.tenant_id=e.tenant_id and obs.support_event_id=e.id
-     left join factact.organizations beneficiary_org on beneficiary_org.tenant_id=w.tenant_id and beneficiary_org.id=$3
+     left join factact.organizations beneficiary_org on beneficiary_org.tenant_id=e.tenant_id and beneficiary_org.id=$3
      left join factact.service_recipients caller on caller.tenant_id=e.tenant_id and caller.id=e.service_recipient_id and caller.recipient_type='PERSON'
      left join factact.people p on p.tenant_id=caller.tenant_id and p.id=caller.recipient_id and p.organization_id=$3
      left join factact.organizations caller_org on caller_org.tenant_id=p.tenant_id and caller_org.id=p.organization_id
@@ -1772,7 +1785,7 @@ export class PgScopedAccessReader {
        else concat('回答：',l.command_payload->'input'->>'reason') end as description
       from factact.support_work_lifecycle_events l where l.tenant_id=w.tenant_id and l.work_id=w.id
        and l.kind in ('ESCALATION_REQUESTED','ESCALATION_RESULT_RECORDED') order by l.revision desc limit 1) escalation on true
-     where w.tenant_id=$1 and w.id=$2`,[tenantId,work.work_id,registryId]);
+     where e.tenant_id=$1 and e.id=$2`,[tenantId,work.support_event_id,registryId,work.work_id]);
     const d=details[0];if(!d)throw Error('Report source missing');
     let webReportedPhone:string|null=null,webReportedCategory:string|null=null;
     if(canReadWeb){
@@ -1788,8 +1801,9 @@ export class PgScopedAccessReader {
     report.push({inquiryId:work.support_event_id,workId:work.work_id,receivedAt:d.received_at.toISOString(),
      ownerName:d.owner_name,callerName:d.caller_name,callerOrganization:d.caller_organization,
      beneficiaryOrganization:d.beneficiary_organization,callerPhone:d.intake_caller_phone,intakeChannel:d.intake_channel,intakeCategory:d.intake_category,webReportedPhone,webReportedCategory,
-     inquiryText:d.inquiry_text??'',latestResponse:d.latest_response,status:work.status,waiting:work.waiting,
-     nextAction:work.next_action,followUpAt:work.follow_up_at?.toISOString()??null,
+     inquiryText:d.inquiry_text??'',latestResponse:d.latest_response,status:work.status??(work.evaluation_result==='NOT_APPLICABLE'?'NOT_APPLICABLE':'RECEIVED_ONLY'),waiting:work.waiting??false,
+     triageAt:work.evaluated_at?.toISOString()??null,triageReason:work.basis_summary,
+     nextAction:work.next_action??'',followUpAt:work.follow_up_at?.toISOString()??null,
      latestEscalation:d.latest_escalation,completedAt:work.status==='COMPLETED'?d.closed_at?.toISOString()??null:null,
      completionOutcome:work.status==='COMPLETED'?d.outcome:null,completionReason:d.close_reason});
    }
