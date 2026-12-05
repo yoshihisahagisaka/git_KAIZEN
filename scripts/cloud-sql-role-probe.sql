@@ -3,6 +3,10 @@
 \else
 \set d3a_inject_failure false
 \endif
+\if :{?d3a_inject_after_self_grant}
+\else
+\set d3a_inject_after_self_grant false
+\endif
 
 -- D3-A Cloud SQL PostgreSQL 17 role probe.
 -- Run only against the separately approved, empty probe database. This script
@@ -19,6 +23,9 @@ begin
   end if;
   if current_user <> session_user then
     raise exception 'D3A_SESSION_USER_MISMATCH' using errcode='55000';
+  end if;
+  if current_database() <> 'factact_role_probe' then
+    raise exception 'D3A_DATABASE_MISMATCH' using errcode='55000';
   end if;
   if not exists (
     select 1 from pg_roles where rolname=current_user
@@ -75,6 +82,16 @@ grant factact_d3a_probe_executor_20261205 to current_user
   with set true, inherit false;
 grant usage,create on schema factact_d3a_probe_20261205
   to factact_d3a_probe_executor_20261205;
+grant usage on schema factact_d3a_probe_20261205
+  to factact_d3a_probe_runtime_20261205,
+     factact_d3a_probe_oidc_20261205;
+
+\if :d3a_inject_after_self_grant
+do $$ begin
+  raise exception 'D3A_INTENTIONAL_POST_SELF_GRANT_ROLLBACK'
+    using errcode='P0001';
+end $$;
+\endif
 
 set local role factact_d3a_probe_executor_20261205;
 create function factact_d3a_probe_20261205.runtime_rpc()
@@ -83,10 +100,29 @@ language sql
 security definer
 set search_path=pg_catalog
 as $$ select 'D3A_OK'::text $$;
+create function factact_d3a_probe_20261205.private_helper()
+returns text
+language sql
+security definer
+set search_path=pg_catalog
+as $$ select 'D3A_PRIVATE'::text $$;
 revoke all on function factact_d3a_probe_20261205.runtime_rpc() from public;
+revoke all on function factact_d3a_probe_20261205.private_helper() from public;
 grant execute on function factact_d3a_probe_20261205.runtime_rpc()
   to factact_d3a_probe_runtime_20261205;
 reset role;
+
+grant factact_d3a_probe_runtime_20261205 to current_user
+  with set true, inherit false;
+set local role factact_d3a_probe_runtime_20261205;
+do $$
+begin
+  if factact_d3a_probe_20261205.runtime_rpc() <> 'D3A_OK' then
+    raise exception 'D3A_RUNTIME_RPC_RESULT_MISMATCH' using errcode='55000';
+  end if;
+end $$;
+reset role;
+revoke factact_d3a_probe_runtime_20261205 from current_user granted by current_user;
 
 revoke create on schema factact_d3a_probe_20261205
   from factact_d3a_probe_executor_20261205;
@@ -142,6 +178,17 @@ begin
         'factact_d3a_probe_20261205.runtime_rpc()','EXECUTE'))
       using errcode='55000';
   end if;
+  if not has_schema_privilege(v_runtime,
+      'factact_d3a_probe_20261205','USAGE')
+    or not has_schema_privilege(v_oidc,
+      'factact_d3a_probe_20261205','USAGE')
+    or has_function_privilege(v_runtime,
+      'factact_d3a_probe_20261205.private_helper()','EXECUTE')
+    or has_function_privilege(v_oidc,
+      'factact_d3a_probe_20261205.runtime_rpc()','EXECUTE') then
+    raise exception 'D3A_SCHEMA_OR_PRIVATE_HELPER_ACL_MISMATCH'
+      using errcode='55000';
+  end if;
   if has_schema_privilege('factact_d3a_probe_executor_20261205',
       'factact_d3a_probe_20261205','CREATE') then
     raise exception 'D3A_EXECUTOR_SCHEMA_CREATE_REMAINS' using errcode='55000';
@@ -150,6 +197,16 @@ begin
       where oid='factact_d3a_probe_20261205.runtime_rpc()'::regprocedure)
       is distinct from array['search_path=pg_catalog'] then
     raise exception 'D3A_FUNCTION_SEARCH_PATH_MISMATCH' using errcode='55000';
+  end if;
+  if (select prosecdef from pg_proc
+      where oid='factact_d3a_probe_20261205.runtime_rpc()'::regprocedure) is not true
+    or (select prosecdef from pg_proc
+      where oid='factact_d3a_probe_20261205.private_helper()'::regprocedure) is not true
+    or (select proconfig from pg_proc
+      where oid='factact_d3a_probe_20261205.private_helper()'::regprocedure)
+      is distinct from array['search_path=pg_catalog'] then
+    raise exception 'D3A_FUNCTION_SECURITY_ATTRIBUTES_MISMATCH'
+      using errcode='55000';
   end if;
 end $final_catalog$;
 
@@ -162,11 +219,15 @@ where roleid='factact_d3a_probe_executor_20261205'::regrole;
 
 rollback;
 
--- This post-rollback read-back must return one row containing five false
--- values. Any true value is STOP and the instance must not be reused.
-select
-  to_regrole('factact_d3a_probe_executor_20261205') is not null as executor_remains,
-  to_regrole('factact_d3a_probe_runtime_20261205') is not null as runtime_remains,
-  to_regrole('factact_d3a_probe_oidc_20261205') is not null as oidc_remains,
-  to_regnamespace('factact_d3a_probe_20261205') is not null as schema_remains,
-  to_regprocedure('factact_d3a_probe_20261205.runtime_rpc()') is not null as function_remains;
+-- Residue is a hard failure, not informational output.
+do $zero_residue$
+begin
+  if to_regrole('factact_d3a_probe_executor_20261205') is not null
+    or to_regrole('factact_d3a_probe_runtime_20261205') is not null
+    or to_regrole('factact_d3a_probe_oidc_20261205') is not null
+    or to_regnamespace('factact_d3a_probe_20261205') is not null
+    or to_regprocedure('factact_d3a_probe_20261205.runtime_rpc()') is not null
+    or to_regprocedure('factact_d3a_probe_20261205.private_helper()') is not null then
+    raise exception 'D3A_ZERO_RESIDUE_CHECK_FAILED' using errcode='55000';
+  end if;
+end $zero_residue$;
