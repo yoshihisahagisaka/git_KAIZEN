@@ -72,7 +72,10 @@ export async function testDatabase(options:TestDatabaseOptions={}) {
     await runtime.end();await oidc.end();await migrator.end();await admin.end();await embedded.stop();
     const root=await realpath(process.cwd()),target=await realpath(directory);
     if(!target.startsWith(root+sep+'.factact-db-test-')) throw new Error('Unsafe fixture cleanup target');
-    await rm(target,{recursive:true,force:true});
+    // Windows can briefly retain an Embedded PostgreSQL file handle after the
+    // server process exits. Use Node's bounded native retry rather than
+    // weakening test assertions or leaving disposable database directories.
+    await rm(target,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   }
   try {
     await embedded.initialise();await embedded.start();

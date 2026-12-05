@@ -2,6 +2,34 @@
 
 Status: **LOCAL PREPARATION PASS / HOSTED EXECUTION NO-GO**, 2026-11-14.
 
+## D2-C addendum: Executor function ACL gate (2026-12-05)
+
+The current release candidate contains 73 ordered migrations. Migration 73
+(`20261205000100_executor_function_acl_finalization.sql`) is a mandatory
+forward repair for both an empty database and a database already at migration
+72. Do not replay or edit migrations 1 through 72.
+
+Before seed or application startup, read back all functions owned by
+`factact_registry_executor`, `factact_device_executor`,
+`factact_initial_import_executor`, and `factact_contact_executor` and require:
+
+- exactly 49 Executor-owned functions;
+- zero functions executable by `PUBLIC`;
+- exactly the reviewed 27 application RPCs executable by `factact_runtime`;
+- no Runtime execution on private helpers or internal bridge functions;
+- each Executor's only persistent migrator relationship is
+  `ADMIN TRUE / SET FALSE / INHERIT FALSE`, granted by the bootstrap
+  superuser;
+- Runtime and OIDC Session Minter startup assertions pass independently;
+- all 57 FACTACT tables retain ENABLE/FORCE RLS.
+
+Any warning, count drift, residual temporary `SET` membership, missing RPC,
+unexpected executable helper, or startup schema-gate failure is STOP. Do not
+repair ACLs manually, weaken startup checks, replay migration history, seed,
+or deploy. Preserve the failed transaction evidence and restore only through
+the separately approved database recovery procedure. Hosted Migration and
+Deployment remain **NO-GO**.
+
 このRunbookはBilling quota待機中に、Hosted Synthetic Staging実行前の手順とGateを固定する。GCP、Billing、API、Cloud SQL、Cloud Run、IAM、Secret、Hosted DBにはまだ適用しない。Production承認には使用しない。
 
 ## 1. Canonical and Git Fit/Gap
