@@ -36,6 +36,22 @@ PGPASSWORD="$DB_ADMIN_PASSWORD" pg_isready -h "$host" -p "$port" -U "$admin_user
 admin_psql() { PGPASSWORD="$DB_ADMIN_PASSWORD" psql -X -v ON_ERROR_STOP=1 -h "$host" -p "$port" -U "$admin_user" -d "${1:-postgres}"; }
 migrator_psql() { PGPASSWORD="$migrator_password" psql -X -v ON_ERROR_STOP=1 -h "$host" -p "$port" -U "$migrator" -d "$probe_db"; }
 
+cleanup_armed=1
+cleanup_probe() {
+  [ "$cleanup_armed" -eq 1 ] || return 0
+  admin_psql postgres >/dev/null 2>&1 <<SQL || true
+select pg_terminate_backend(pid) from pg_stat_activity where datname='$probe_db' and pid<>pg_backend_pid();
+drop database if exists $probe_db;
+drop role if exists $runtime,$oidc,$unpriv,$executor,$migrator;
+SQL
+}
+cleanup_all() { cleanup_probe; cleanup_proxy; }
+trap cleanup_all EXIT INT TERM
+
+# Recover only the fixed D3-C probe names left by an interrupted prior execution.
+cleanup_probe
+echo 'D3C_STAGE_INITIAL_ZERO_RESIDUE'
+
 admin_psql postgres <<SQL
 select current_database(),current_user,session_user,current_setting('server_version');
 select 1/(case when current_setting('server_version_num')::int between 170000 and 179999 then 1 else 0 end);
@@ -43,8 +59,10 @@ create database $probe_db;
 create role $migrator login password '$migrator_password' createrole nosuperuser nocreatedb noreplication nobypassrls noinherit;
 grant create on database $probe_db to $migrator;
 SQL
+echo 'D3C_STAGE_PRINCIPAL_CREATED'
 
 migrator_psql < /probe/cloud-sql-role-probe.sql
+echo 'D3C_STAGE_ROLLBACK_PROBE_PASS'
 
 run_expected_failure() {
   variable=$1
@@ -76,6 +94,7 @@ SQL
 }
 run_expected_failure d3a_inject_after_self_grant D3A_INTENTIONAL_POST_SELF_GRANT_ROLLBACK
 run_expected_failure d3a_inject_failure D3A_INTENTIONAL_ROLLBACK_REHEARSAL
+echo 'D3C_STAGE_FAILURE_INJECTION_PASS'
 
 migrator_psql <<SQL
 create role $executor nologin nosuperuser nocreatedb nocreaterole noinherit noreplication nobypassrls;
@@ -96,10 +115,17 @@ reset role;
 revoke create on schema $schema from $executor;
 revoke $executor from current_user granted by current_user;
 SQL
+echo 'D3C_STAGE_LOGIN_FIXTURE_CREATED'
 
-PGPASSWORD="$runtime_password" psql -X -v ON_ERROR_STOP=1 -At -h "$host" -p "$port" -U "$runtime" -d "$probe_db" <<SQL | grep '^D3A_OK|$runtime|$runtime$' >/dev/null
+runtime_result=$(PGPASSWORD="$runtime_password" psql -X -v ON_ERROR_STOP=1 -At -h "$host" -p "$port" -U "$runtime" -d "$probe_db" <<SQL
 select $schema.runtime_rpc()||'|'||current_user||'|'||session_user;
 SQL
+)
+[ "$runtime_result" = "D3A_OK|$runtime|$runtime" ] || {
+  echo "runtime RPC identity mismatch" >&2
+  exit 1
+}
+echo 'D3C_STAGE_RUNTIME_RPC_PASS'
 
 expect_login_denied() {
   user=$1 password=$2 sql=$3 marker=$4
@@ -113,6 +139,7 @@ expect_login_denied "$runtime" "$runtime_password" "select $schema.private_helpe
 expect_login_denied "$runtime" "$runtime_password" "set role $executor" runtime-set-executor
 expect_login_denied "$oidc" "$oidc_password" "select $schema.runtime_rpc()" oidc-rpc
 expect_login_denied "$unpriv" "$unpriv_password" "select $schema.runtime_rpc()" unprivileged-rpc
+echo 'D3C_STAGE_NEGATIVE_LOGIN_PASS'
 
 migrator_psql <<SQL
 do \$\$ begin
@@ -124,6 +151,7 @@ end \$\$;
 drop schema $schema cascade;
 drop role $runtime,$oidc,$unpriv,$executor;
 SQL
+echo 'D3C_STAGE_FIXTURE_CATALOG_PASS'
 
 admin_psql postgres <<SQL
 select pg_terminate_backend(pid) from pg_stat_activity where datname='$probe_db' and pid<>pg_backend_pid();
@@ -138,5 +166,8 @@ do \$\$ begin
   end if;
 end \$\$;
 SQL
+
+cleanup_armed=0
+echo 'D3C_STAGE_FINAL_ZERO_RESIDUE'
 
 echo 'D3C_CLOUD_SQL_ROLE_PROBE_PASS'
