@@ -30,7 +30,7 @@ EXPOSE 8080
 CMD ["node", "dist/server/main.js"]
 
 # Verified runtime-only candidate. Do not deploy before security Gate PASS.
-FROM gcr.io/distroless/nodejs24-debian13@sha256:675c532423b908f9e56f9d60a4e62309b63cd2a3175acb90a46b96f7ee68e121 AS final
+FROM gcr.io/distroless/nodejs24-debian13@sha256:205ca5a5517c7c6177471aa27774daa918e87e291796688877eded3b01e3f8b6 AS final
 ENV NODE_ENV=production
 WORKDIR /app
 

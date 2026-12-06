@@ -1,0 +1,66 @@
+# FACTACT D3-F Integrated Release Candidate Evidence (2026-12-06)
+
+## Decision boundary
+
+D3-F prepares a Security Gate release candidate. It does not authorize Hosted Migration, application deployment, production merge, GCP/IAM changes, external notification delivery or risk acceptance. `SECURITY_NO_GO` remains until the Product Owner makes the final decision from the completed evidence.
+
+## Reused evidence and implementation
+
+- Product and security invariants: `docs/99-ai-development-context.md`, `docs/factact-product-operating-principles-v1.md`, and `docs/16-existing-resource-reuse-audit.md`.
+- D2-C/D2-D: fixed-source VM transfer, PostgreSQL 17 migration and application smoke procedure.
+- D3-C: Cloud SQL PostgreSQL 17 Role Probe and private connectivity result.
+- D3-D/D3-E: migration manifest, ACL ledger, official Supabase CLI packaging, fail-closed runner and isolated acceptance.
+- Secure Guard PR #21: digest-only Distroless update pattern.
+- Secure Guard PR #26: immutable migration Job identity and approval boundary.
+- Assessment PR #167: completed-image SBOM, vulnerability scan and runtime-contract evidence.
+
+The only application-image source change is the final Distroless index digest. The only runner behavior change is bounded child termination before advisory-lock and database cleanup. No business code, migration, data model, package manifest, package lock, authority contract or migration asset was changed.
+
+## Fixed identities
+
+Migration assets remain fixed to:
+
+- PR #203 commit `d2ef290a4a186423fba85d5b7e06e7ff2ecec273`;
+- PR #203 tree `b65b236389959524e92b3b6b46aa27f10f7ac19e`;
+- 73 migrations;
+- manifest SHA-256 `70943ab50b1f7e96e3e323ce4c964e7f416133170f157d0ca3f2485e2332546e`;
+- ACL ledger SHA-256 `0326baedd82e2e33f023caae3df8466eab34bfac7c86f3e255f5dadfcc787899`.
+
+D3-F is based on PR #208 commit `0b7b24534e2a0c4c5f1cef7285968ec27d95de1c`, tree `5e1833e585d9b6741f2d2f3541941422a5e04d3b`. The final integrated commit/tree, application image digest, runner image digest, SBOM hashes, scan database timestamps and CI runs are recorded in the Draft PR and final execution report after validation. They do not replace the migration identity above.
+
+## Distroless candidate
+
+- index digest `sha256:205ca5a5517c7c6177471aa27774daa918e87e291796688877eded3b01e3f8b6`;
+- linux/amd64 manifest `sha256:dfb1dfa6967ad1bfebb2a2a15eeff95b30a6ff5609d443e96c667f9c52a854af`;
+- expected `libssl3t64` `3.5.10-1~deb13u1`;
+- expected Node.js major 24 and UID/GID 65532;
+- CVE-2026-107494 and CVE-2026-124709 must not remain as HIGH findings.
+
+The image is accepted only after official signature verification, index-to-platform read-back, package SBOM inspection and a completed application-image scan. A base-image result alone is not an application-image result.
+
+## Runner termination contract
+
+On timeout or interruption the runner records failure, sends SIGTERM to the CLI child, waits a bounded five-second grace period, sends SIGKILL if required, and resolves the child promise only after the child `close` event. The existing `finally` block therefore cannot release the advisory lock or database pool while that CLI child remains alive. A lost lock-owning connection still fails closed and stops the CLI; it cannot claim continued ownership of a server-side lock after the connection is gone.
+
+Acceptance includes normal apply/no-op and ACL read-back plus delayed SIGTERM, ignored SIGTERM, lock-connection loss and existing proxy/interruption cases. No automatic retry, repair, down migration, role cleanup or database deletion is added.
+
+## Hosted target read-back
+
+Read-only `gcloud sql instances describe` on 2026-12-06 confirmed `pj-factact:asia-northeast1:factact-staging-pg17` is RUNNABLE on PostgreSQL 17.11, Enterprise zonal `db-custom-1-3840`, 20 GiB SSD, private IP only, with backup, PITR and deletion protection enabled. D3-F did not create or alter the instance, database, network, IAM, Secrets or Jobs.
+
+## Gate results
+
+The isolated VM acceptance completed on 2026-12-06 with these measured local image identities:
+
+- application image ID `sha256:1e54c635c8f4e5a2ec1bfbbf72971fbaca14ecc80c8e345f3fd9d74e7eced760`;
+- migration-runner image ID `sha256:a97bec005b076a361b4e917310e261378e59eb9d841a833fd0b237177191a075`.
+
+Both completed images produced CycloneDX SBOM evidence and current Trivy results with CRITICAL 0 / HIGH 0. Production npm audit reported zero findings. The application ran as Node.js 24.23.0 and UID/GID 65532 without shell or npm. Application smoke returned `/healthz` 200, `/` 200 and `/support/cti` 200; protected APIs returned 401, the synthetic telephone number did not appear in logs, and external delivery remained disabled.
+
+The updated runner passed empty preflight, 73 migration apply, exact no-op replay, 57/57 FORCE RLS, 49 executor functions, 27 runtime RPCs, zero PUBLIC/OIDC/migrator executor EXECUTE, 49 fixed search paths, four ADMIN-only memberships and Registry `RETURN_INSTALLED`. It also passed the fail-closed fixtures, including delayed SIGTERM, ignored SIGTERM with bounded SIGKILL, and loss of the lock-owning connection. Its disposable containers and network were absent in the independent cleanup read-back.
+
+Local typecheck, 143 unit tests, build and 58 browser tests passed. The first full 501-test database run occurred while an unrelated repository's large test process was active: 500 tests passed and one existing 15-second migration test completed its work in 16.367 seconds and was reported as a timeout. The unchanged test file then passed all four tests when rerun alone. GitHub CI is the final full regression authority for the reviewed commit.
+
+The image IDs above are local immutable build identities, not hosted registry digests. Artifact Registry does not yet exist in `pj-factact`; creation and publication remain outside D3-F. A Hosted execution package must replace them with reviewed registry manifest digests without changing the migration identity.
+
+Until GitHub CI succeeds and the Product Owner independently approves the completed evidence, Application Security Gate and Migration Runner Security Gate remain candidates only and `SECURITY_NO_GO` remains in force.

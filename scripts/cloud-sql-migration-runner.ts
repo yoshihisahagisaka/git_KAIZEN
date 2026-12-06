@@ -125,12 +125,25 @@ function childEnvironment(config:RunnerConfig){
 
 async function run(bin:string,args:string[],env:NodeJS.ProcessEnv,collect=false,signal?:AbortSignal,timeoutMs=900_000){
   return await new Promise<string>((ok,fail)=>{
-    const child=spawn(bin,args,{env,stdio:collect?['ignore','pipe','pipe']:'inherit',signal});
-    let output='';
+    const child=spawn(bin,args,{env,stdio:collect?['ignore','pipe','pipe']:'inherit'});
+    let output='',failure:Error|undefined,killTimer:ReturnType<typeof setTimeout>|undefined,settled=false;
     if(collect){child.stdout?.on('data',x=>output+=String(x));child.stderr?.on('data',x=>output+=String(x));}
-    const timer=setTimeout(()=>{child.kill('SIGTERM');fail(Error('MIGRATION_CLI_TIMEOUT'));},timeoutMs);
-    child.once('error',error=>{clearTimeout(timer);fail(error);});
-    child.once('exit',code=>{clearTimeout(timer);code===0?ok(output.trim()):fail(Error(`MIGRATION_CLI_FAILED:${code}`));});
+    const stop=(reason:Error)=>{
+      if(failure)return;
+      failure=reason;
+      if(child.exitCode!==null)return;
+      child.kill('SIGTERM');
+      killTimer=setTimeout(()=>{if(child.exitCode===null)child.kill('SIGKILL');},5_000);
+    };
+    const onAbort=()=>stop(signal?.reason instanceof Error?signal.reason:Error('MIGRATION_RUNNER_INTERRUPTED'));
+    if(signal){signal.addEventListener('abort',onAbort,{once:true});if(signal.aborted)onAbort();}
+    const timer=setTimeout(()=>stop(Error('MIGRATION_CLI_TIMEOUT')),timeoutMs);
+    child.once('error',error=>{if(!failure)failure=error;});
+    child.once('close',code=>{
+      if(settled)return;settled=true;
+      clearTimeout(timer);if(killTimer)clearTimeout(killTimer);signal?.removeEventListener('abort',onAbort);
+      if(failure)fail(failure);else if(code===0)ok(output.trim());else fail(Error(`MIGRATION_CLI_FAILED:${code}`));
+    });
   });
 }
 

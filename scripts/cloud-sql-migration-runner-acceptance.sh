@@ -9,6 +9,7 @@ POSTGRES_IMAGE="${POSTGRES_IMAGE:?POSTGRES_IMAGE must be an immutable PostgreSQL
 PASSWORD="${D3D_DATABASE_PASSWORD:?D3D_DATABASE_PASSWORD is required}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/factact-d3e.XXXXXX")"
+chmod 0755 "$TMP_DIR"
 
 cleanup() {
   docker rm -f "$POSTGRES" >/dev/null 2>&1 || true
@@ -102,6 +103,7 @@ docker build --pull=false -f "$ROOT/scripts/cloud-sql-migration-runner.Dockerfil
 # A changed manifest is rejected even when the changed SQL hash is also updated.
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest.json"
 sed -i 's/d2ef290a/d2ef290b/' "$TMP_DIR/manifest.json"
+chmod 0444 "$TMP_DIR/manifest.json"
 expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
   "$TMP_DIR/manifest.json" "$ROOT/supabase/migrations"
 cp -R "$ROOT/supabase/migrations" "$TMP_DIR/migrations"
@@ -111,6 +113,8 @@ old_hash="$(sha256sum "$TMP_DIR/migrations/$last_file" | cut -d' ' -f1)"
 printf '\n-- synthetic simultaneous change\n' >>"$TMP_DIR/migrations/$last_file"
 new_hash="$(sha256sum "$TMP_DIR/migrations/$last_file" | cut -d' ' -f1)"
 sed -i "s/$old_hash/$new_hash/" "$TMP_DIR/manifest-with-sql.json"
+chmod -R a+rX "$TMP_DIR/migrations"
+chmod 0444 "$TMP_DIR/manifest-with-sql.json"
 expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
   "$TMP_DIR/manifest-with-sql.json" "$TMP_DIR/migrations"
 
@@ -183,6 +187,38 @@ sleep 30
 SH
 chmod 0555 "$TMP_DIR/slow-cli"
 expect_failure MIGRATION_CLI_TIMEOUT runner_with_cli "$TMP_DIR/slow-cli" 1000
+
+# Timeout waits for a delayed SIGTERM handler before the advisory lock can be cleaned up.
+cat >"$TMP_DIR/delayed-term-cli" <<'JS'
+#!/usr/local/bin/node
+if(process.argv[2]==='--version'){console.log('3.5.0');process.exit(0);}
+process.on('SIGTERM',()=>setTimeout(()=>process.exit(24),1500));
+setInterval(()=>{},1000);
+JS
+chmod 0555 "$TMP_DIR/delayed-term-cli"
+delayed_started="$(date +%s)"
+expect_failure MIGRATION_CLI_TIMEOUT runner_with_cli "$TMP_DIR/delayed-term-cli" 1000
+delayed_elapsed="$(( $(date +%s) - delayed_started ))"
+if [ "$delayed_elapsed" -lt 2 ] || [ "$delayed_elapsed" -gt 8 ]; then
+  echo "runner did not wait for delayed CLI termination: ${delayed_elapsed}s" >&2
+  exit 1
+fi
+
+# A child that ignores SIGTERM is forcibly stopped after the bounded grace period.
+cat >"$TMP_DIR/ignore-term-cli" <<'JS'
+#!/usr/local/bin/node
+if(process.argv[2]==='--version'){console.log('3.5.0');process.exit(0);}
+process.on('SIGTERM',()=>{});
+setInterval(()=>{},1000);
+JS
+chmod 0555 "$TMP_DIR/ignore-term-cli"
+ignored_started="$(date +%s)"
+expect_failure MIGRATION_CLI_TIMEOUT runner_with_cli "$TMP_DIR/ignore-term-cli" 1000
+ignored_elapsed="$(( $(date +%s) - ignored_started ))"
+if [ "$ignored_elapsed" -lt 5 ] || [ "$ignored_elapsed" -gt 10 ]; then
+  echo "runner SIGKILL grace period was outside the bounded range: ${ignored_elapsed}s" >&2
+  exit 1
+fi
 
 # Losing the lock-owning database connection aborts the CLI child promptly.
 lock_loss_log="$RUN_ID-lock-connection-loss.log"

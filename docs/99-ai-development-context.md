@@ -983,6 +983,19 @@ When asked to implement FACTACT:
 9. If a request conflicts with a canonical principle, surface the conflict rather than silently implementing it.
 10. When a new architectural decision is made, update the relevant docs so future humans and AI agents share the same context.
 
+## Development standard: prefer proven results and prevent rework
+
+1. Before starting work, confirm the fixed design principles, development rules, existing implementation, and successful procedures.
+2. When needed, consult successful results from other projects and do not repeatedly investigate already resolved problems.
+3. Reuse successful procedures by default and verify only the differences for the current environment and configuration.
+4. If an existing procedure cannot be reused, state the concrete reason.
+5. Group work that is already authorized and avoid unnecessary confirmations or reconfirming settled decisions.
+6. Unapproved changes, irreversible operations, and risk acceptance still require the appropriate approval.
+7. Security Gates and mandatory verification must not be omitted.
+8. When stopping, report the cause, resolution path, and conditions for resuming together.
+9. Work reports must identify the principles and prior results consulted, the current differences, results, remaining work, and reasons anything could not be reused.
+10. If relevant information could not be accessed, state that limitation rather than implying it was confirmed.
+
 Recommended first prompt in VS Code:
 
 > **Read `docs/99-ai-development-context.md` first, then the canonical documents referenced in section 30. Treat them as the product and architecture context for FACTACT. Before coding, summarize the invariants relevant to the task and flag any conflict between the requested implementation and those invariants. Do not replace the Fact First domain model with generic ticket/CRUD patterns.**

@@ -119,3 +119,20 @@ The D3-E runner may be proposed for Hosted use only after all of the following a
 - Hosted security approval is recorded separately from the environment variables passed to the Job.
 
 Any mismatch is STOP. Do not update the Job, repair history, initialize the target, broaden IAM/SQL privileges, or retry automatically to make the gate pass. D3-E does not itself authorize creation of the Job, Database, roles, Secrets, IAM bindings, Hosted Migration, application deployment, or production merge.
+
+## D3-F release identity mapping
+
+The business schema and migration identity remains the reviewed PR #203 asset, independently of a later application or runner commit:
+
+- migration source commit `d2ef290a4a186423fba85d5b7e06e7ff2ecec273`;
+- migration source tree `b65b236389959524e92b3b6b46aa27f10f7ac19e`;
+- 73-file normalized-LF manifest SHA-256 `70943ab50b1f7e96e3e323ce4c964e7f416133170f157d0ca3f2485e2332546e`;
+- ACL ledger SHA-256 `0326baedd82e2e33f023caae3df8466eab34bfac7c86f3e255f5dadfcc787899`.
+
+The D3-F integrated Git commit/tree identifies the reviewed application Dockerfile, the hardened migration-runner termination behavior, and the documentation that maps them to those immutable migration assets. It does not replace or regenerate the migration manifest. The Hosted Migration Job must pin the reviewed D3-F runner image digest. A later application-serving revision must separately pin the reviewed D3-F application image digest. Neither image may be inferred from a mutable tag or from the other image's Git identity.
+
+Before any Hosted execution, the approval record must therefore contain all of the following as separate fields: migration source commit/tree, manifest hash, ACL-ledger hash, integrated D3-F commit/tree, runner image digest, application image digest, CI runs, SBOM hashes and scan timestamps. A mismatch in any field is STOP.
+
+The read-only Cloud SQL configuration confirmed on 2026-12-06 remains: project `pj-factact`, instance `factact-staging-pg17`, PostgreSQL 17.11, Enterprise zonal `db-custom-1-3840`, 20 GiB SSD, private IP only on `factact-staging-vpc`, backup and PITR enabled, and deletion protection enabled. The proposed `factact_staging` database and its database roles are not created by D3-F.
+
+Creation or update of Artifact Registry, Service Accounts, IAM, Secrets, a Cloud Run Job, the database, SQL roles, Direct VPC configuration, Hosted Migration, or an application-serving revision remains a separate approval. Read-only preflight must precede apply. Apply must use a separately approved execution record, a fixed Job definition, zero retries, an explicit timeout, a pinned Secret version and immutable runner digest. Post-run acceptance requires the full migration ledger, RLS and ACL read-back and a second exact no-op run. Failure never authorizes automatic repair, retry, restore or cleanup of business objects.
