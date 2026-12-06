@@ -1,9 +1,9 @@
 import {createHash} from 'node:crypto';
-import {readFile,readdir} from 'node:fs/promises';
+import {lstat,readFile,readdir,realpath} from 'node:fs/promises';
 import {connect} from 'node:net';
-import {resolve} from 'node:path';
+import {basename,dirname,resolve} from 'node:path';
 import {spawn} from 'node:child_process';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {Pool, type PoolClient} from 'pg';
 import {readRegistryPreflight} from './registry-migration-preflight.js';
 
@@ -12,19 +12,28 @@ const EXPECTED={
   connectionName:'pj-factact:asia-northeast1:factact-staging-pg17',
   applicationCommit:'d2ef290a4a186423fba85d5b7e06e7ff2ecec273',
   applicationTree:'b65b236389959524e92b3b6b46aa27f10f7ac19e',
-  cliVersion:'2.117.0',migrationCount:73,forceRls:57,executorFunctions:49,runtimeRpcs:27,
+  cliVersion:'3.5.0',migrationCount:73,forceRls:57,executorFunctions:49,runtimeRpcs:27,
+  manifestSha256:'70943ab50b1f7e96e3e323ce4c964e7f416133170f157d0ca3f2485e2332546e',
+  aclLedgerSha256:'0326baedd82e2e33f023caae3df8466eab34bfac7c86f3e255f5dadfcc787899',
 } as const;
+const RUNNER_ROOT=dirname(fileURLToPath(import.meta.url));
+const FIXED_PATHS={manifest:resolve(RUNNER_ROOT,'scripts/cloud-sql-migration-manifest.json'),
+  migrations:resolve(RUNNER_ROOT,'supabase/migrations'),supabase:'/usr/local/bin/supabase',
+  aclLedger:resolve(RUNNER_ROOT,'scripts/cloud-sql-migration-acl-ledger.json')};
 const EXECUTORS=['factact_registry_executor','factact_device_executor',
   'factact_initial_import_executor','factact_contact_executor'];
 const BUSINESS_ROLES=['factact_runtime','factact_oidc_session_minter',...EXECUTORS];
 
 interface ManifestEntry{file:string;sha256:string}
 interface Manifest{applicationCommit:string;applicationTree:string;migrations:ManifestEntry[]}
+interface AclFunction{signature:string;owner:string;prosecdef:boolean;proconfig:string[]}
+interface AclLedger{executorFunctions:AclFunction[];runtimeRpcSignatures:string[]}
 export interface RunnerConfig{
   mode:'preflight'|'apply';environment:'hosted'|'isolated';databaseUrl:URL;password:string;
   project:string;instance:string;database:string;connectionName:string;
   approvalId?:string;securityGate?:string;applyApproved:boolean;
   manifestPath:string;migrationsPath:string;supabaseBin:string;
+  aclLedgerPath:string;cliTimeoutMs:number;
 }
 
 function required(env:NodeJS.ProcessEnv,name:string){const value=env[name];if(!value)throw Error(`MIGRATION_GATE_${name}_MISSING`);return value;}
@@ -49,19 +58,30 @@ export function loadRunnerConfig(env:NodeJS.ProcessEnv=process.env):RunnerConfig
   if(required(env,'MIGRATION_APPLICATION_COMMIT')!==EXPECTED.applicationCommit||
     required(env,'MIGRATION_APPLICATION_TREE')!==EXPECTED.applicationTree)
     throw Error('MIGRATION_GATE_APPLICATION_IDENTITY_MISMATCH');
+  if(environment==='hosted'&&(env.MIGRATION_MANIFEST_PATH||env.MIGRATIONS_PATH||env.SUPABASE_BIN||env.MIGRATION_ACL_LEDGER_PATH))
+    throw Error('MIGRATION_GATE_HOSTED_PATH_OVERRIDE');
+  if(environment==='hosted'&&env.MIGRATION_CLI_TIMEOUT_MS)throw Error('MIGRATION_GATE_HOSTED_TIMEOUT_OVERRIDE');
+  const cliTimeoutMs=environment==='isolated'&&env.MIGRATION_CLI_TIMEOUT_MS?
+    Number.parseInt(env.MIGRATION_CLI_TIMEOUT_MS,10):900_000;
+  if(!Number.isInteger(cliTimeoutMs)||cliTimeoutMs<1_000||cliTimeoutMs>900_000)
+    throw Error('MIGRATION_GATE_CLI_TIMEOUT_INVALID');
   return {mode,environment,databaseUrl,password,project,instance,database,connectionName,
     ...(env.MIGRATION_APPROVAL_ID?{approvalId:env.MIGRATION_APPROVAL_ID}:{}),
     ...(env.MIGRATION_SECURITY_GATE?{securityGate:env.MIGRATION_SECURITY_GATE}:{}),
     applyApproved:env.MIGRATION_APPLY_APPROVED==='true',
-    manifestPath:env.MIGRATION_MANIFEST_PATH??resolve('scripts/cloud-sql-migration-manifest.json'),
-    migrationsPath:env.MIGRATIONS_PATH??resolve('supabase/migrations'),
-    supabaseBin:env.SUPABASE_BIN??resolve('node_modules/.bin/supabase'),
+    manifestPath:environment==='hosted'?FIXED_PATHS.manifest:(env.MIGRATION_MANIFEST_PATH??resolve('scripts/cloud-sql-migration-manifest.json')),
+    migrationsPath:environment==='hosted'?FIXED_PATHS.migrations:(env.MIGRATIONS_PATH??resolve('supabase/migrations')),
+    supabaseBin:environment==='hosted'?FIXED_PATHS.supabase:(env.SUPABASE_BIN??resolve('node_modules/.bin/supabase')),
+    aclLedgerPath:environment==='hosted'?FIXED_PATHS.aclLedger:(env.MIGRATION_ACL_LEDGER_PATH??resolve('scripts/cloud-sql-migration-acl-ledger.json')),
+    cliTimeoutMs,
   };
 }
 
 const digest=(value:Buffer|string)=>createHash('sha256').update(value).digest('hex');
 export async function verifyMigrationManifest(manifestPath:string,migrationsPath:string){
   const raw=await readFile(manifestPath),manifest=JSON.parse(raw.toString('utf8')) as Manifest;
+  const canonicalManifestSha=digest(raw.toString('utf8').replace(/\r\n/gu,'\n'));
+  if(canonicalManifestSha!==EXPECTED.manifestSha256)throw Error('MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH');
   if(manifest.applicationCommit!==EXPECTED.applicationCommit||manifest.applicationTree!==EXPECTED.applicationTree||
     manifest.migrations.length!==EXPECTED.migrationCount)throw Error('MIGRATION_GATE_MANIFEST_METADATA_MISMATCH');
   const files=(await readdir(migrationsPath)).filter(x=>/^\d{14}_.+\.sql$/u.test(x)).sort();
@@ -71,20 +91,52 @@ export async function verifyMigrationManifest(manifestPath:string,migrationsPath
     if(!/^[a-f0-9]{64}$/u.test(entry.sha256)||digest(await readFile(resolve(migrationsPath,entry.file)))!==entry.sha256)
       throw Error(`MIGRATION_GATE_MANIFEST_HASH_MISMATCH:${entry.file}`);
   }
-  return {manifest,manifestSha256:digest(raw),versions:files.map(file=>file.slice(0,14))};
+  return {manifest,manifestSha256:canonicalManifestSha,versions:files.map(file=>file.slice(0,14))};
 }
 
-async function run(bin:string,args:string[],env:NodeJS.ProcessEnv,collect=false){
+export async function verifyExecutionPaths(config:RunnerConfig){
+  for(const path of [config.manifestPath,config.migrationsPath,config.supabaseBin,config.aclLedgerPath]){
+    const stat=await lstat(path);
+    if(stat.isSymbolicLink())throw Error('MIGRATION_GATE_EXECUTION_PATH_SYMLINK');
+  }
+  if(config.environment==='hosted'){
+    const actual=await Promise.all([config.manifestPath,config.migrationsPath,config.supabaseBin,config.aclLedgerPath].map(path=>realpath(path)));
+    const expected=await Promise.all([FIXED_PATHS.manifest,FIXED_PATHS.migrations,FIXED_PATHS.supabase,FIXED_PATHS.aclLedger].map(path=>realpath(path)));
+    if(actual.some((path,index)=>path!==expected[index]))throw Error('MIGRATION_GATE_EXECUTION_PATH_MISMATCH');
+  }
+  if(basename(config.migrationsPath)!=='migrations'||basename(dirname(config.migrationsPath))!=='supabase')
+    throw Error('MIGRATION_GATE_MIGRATION_PATH_INVALID');
+}
+
+export async function readAclLedger(path:string){
+  const raw=await readFile(path,'utf8');
+  if(digest(raw.replace(/\r\n/gu,'\n'))!==EXPECTED.aclLedgerSha256)
+    throw Error('MIGRATION_GATE_ACL_LEDGER_HASH_MISMATCH');
+  const value=JSON.parse(raw) as AclLedger;
+  if(value.executorFunctions.length!==EXPECTED.executorFunctions||value.runtimeRpcSignatures.length!==EXPECTED.runtimeRpcs)
+    throw Error('MIGRATION_GATE_ACL_LEDGER_INVALID');
+  return value;
+}
+
+function childEnvironment(config:RunnerConfig){
+  return {PATH:process.env.PATH??'/usr/local/bin:/usr/bin:/bin',HOME:process.env.HOME??'/home/nonroot',NODE_ENV:'production',
+    NO_COLOR:'1',PGPASSWORD:config.password,PGSSLMODE:'disable'};
+}
+
+async function run(bin:string,args:string[],env:NodeJS.ProcessEnv,collect=false,signal?:AbortSignal,timeoutMs=900_000){
   return await new Promise<string>((ok,fail)=>{
-    const child=spawn(bin,args,{env,stdio:collect?['ignore','pipe','pipe']:'inherit'});
+    const child=spawn(bin,args,{env,stdio:collect?['ignore','pipe','pipe']:'inherit',signal});
     let output='';
     if(collect){child.stdout?.on('data',x=>output+=String(x));child.stderr?.on('data',x=>output+=String(x));}
-    child.once('error',fail);child.once('exit',code=>code===0?ok(output.trim()):fail(Error(`MIGRATION_CLI_FAILED:${code}`)));
+    const timer=setTimeout(()=>{child.kill('SIGTERM');fail(Error('MIGRATION_CLI_TIMEOUT'));},timeoutMs);
+    child.once('error',error=>{clearTimeout(timer);fail(error);});
+    child.once('exit',code=>{clearTimeout(timer);code===0?ok(output.trim()):fail(Error(`MIGRATION_CLI_FAILED:${code}`));});
   });
 }
 
-async function waitForPort(port:number){
+async function waitForPort(port:number,proxy?:ReturnType<typeof spawn>){
   for(let i=0;i<60;i++){
+    if(proxy?.exitCode!==null)throw Error('MIGRATION_GATE_PROXY_EXITED');
     if(await new Promise<boolean>(ok=>{const socket=connect({host:'127.0.0.1',port},()=>{socket.destroy();ok(true);});socket.once('error',()=>ok(false));}))return;
     await new Promise(ok=>setTimeout(ok,1000));
   }
@@ -105,8 +157,14 @@ async function readDatabaseState(client:PoolClient,versions:string[]){
   const customSchemas=(await client.query(`select nspname from pg_namespace where nspname not in
     ('pg_catalog','information_schema','public','supabase_migrations') and nspname not like 'pg_toast%' and nspname not like 'pg_temp_%' order by 1`)).rows.map(r=>r.nspname as string);
   const businessRoles=(await client.query(`select rolname from pg_roles where rolname=any($1::text[]) order by 1`,[BUSINESS_ROLES])).rows.map(r=>r.rolname as string);
+  const publicObjects=(await client.query(`select count(*)::integer count from (
+    select c.oid from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='public' and c.relkind in('r','p','v','m','S','f')
+    union all
+    select p.oid from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
+  ) objects`)).rows[0]?.count as number;
   if(history.length===0){
-    if(customSchemas.length||businessRoles.length)throw Error('MIGRATION_GATE_UNEXPECTED_EXISTING_OBJECTS');
+    if(customSchemas.length||businessRoles.length||publicObjects!==0)throw Error('MIGRATION_GATE_UNEXPECTED_EXISTING_OBJECTS');
     return {state:'EMPTY' as const,history};
   }
   if(history.length!==versions.length||history.some((version,index)=>version!==versions[index]))
@@ -129,7 +187,7 @@ async function acquireGate(client:PoolClient,versions:string[]){
   return readDatabaseState(client,versions);
 }
 
-async function installedReadback(client:PoolClient){
+async function installedReadback(client:PoolClient,ledger:AclLedger){
   const result=(await client.query(`with executors as (
       select oid from pg_roles where rolname=any($1::text[])
     ), functions as (select p.* from pg_proc p where p.proowner in(select oid from executors))
@@ -149,6 +207,18 @@ async function installedReadback(client:PoolClient){
     result.runtime_execute!==EXPECTED.runtimeRpcs||result.oidc_execute!==0||result.migrator_execute!==0||
     result.fixed_search_path!==EXPECTED.executorFunctions||result.admin_only!==EXECUTORS.length||
     result.executor_memberships!==EXECUTORS.length)throw Error('MIGRATION_GATE_ACL_READBACK_MISMATCH');
+  const functions=(await client.query(`select p.oid::regprocedure::text signature,r.rolname owner,
+    p.prosecdef,p.proconfig,has_function_privilege('factact_runtime',p.oid,'EXECUTE') runtime_execute
+    from pg_proc p join pg_roles r on r.oid=p.proowner where r.rolname=any($1::text[]) order by 1`,[EXECUTORS])).rows;
+  const expectedFunctions=new Map(ledger.executorFunctions.map(item=>[item.signature,JSON.stringify(item)]));
+  const actualFunctions=new Map(functions.map(item=>[item.signature,JSON.stringify({signature:item.signature,
+    owner:item.owner,prosecdef:item.prosecdef,proconfig:item.proconfig})]));
+  if(actualFunctions.size!==expectedFunctions.size||[...actualFunctions].some(([signature,value])=>expectedFunctions.get(signature)!==value))
+    throw Error('MIGRATION_GATE_EXECUTOR_LEDGER_MISMATCH');
+  const expectedRuntime=new Set(ledger.runtimeRpcSignatures);
+  const actualRuntime=new Set(functions.filter(item=>item.runtime_execute).map(item=>item.signature));
+  if(actualRuntime.size!==expectedRuntime.size||[...actualRuntime].some(signature=>!expectedRuntime.has(signature)))
+    throw Error('MIGRATION_GATE_RUNTIME_ALLOWLIST_MISMATCH');
   const registry=await readRegistryPreflight({query:sql=>client.query(sql)});
   if(!registry.go||registry.phase!=='RETURN_INSTALLED')throw Error('MIGRATION_GATE_REGISTRY_PREFLIGHT_FAILED');
   return {tables:result.tables,forceRls:result.force_rls,executorFunctions:result.executor_functions,
@@ -159,29 +229,38 @@ async function installedReadback(client:PoolClient){
 
 export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
   const config=loadRunnerConfig(env);assertApplyGate(config);
+  await verifyExecutionPaths(config);
   const verified=await verifyMigrationManifest(config.manifestPath,config.migrationsPath);
-  const cliVersion=await run(config.supabaseBin,['--version'],env,true);
+  const ledger=await readAclLedger(config.aclLedgerPath);
+  const cliEnv=childEnvironment(config);
+  const cliVersion=await run(config.supabaseBin,['--version'],cliEnv,true);
   if(cliVersion.split(/\s/u)[0]!==EXPECTED.cliVersion)throw Error('MIGRATION_GATE_SUPABASE_VERSION_MISMATCH');
+  const abort=new AbortController();
+  const abortOnSignal=()=>abort.abort(Error('MIGRATION_RUNNER_INTERRUPTED'));
+  process.once('SIGINT',abortOnSignal);process.once('SIGTERM',abortOnSignal);
   let proxy:ReturnType<typeof spawn>|undefined;
-  if(config.environment==='hosted'){
-    proxy=spawn('/cloud-sql-proxy',['--address','127.0.0.1','--port',config.databaseUrl.port,
-      '--private-ip',config.connectionName],{stdio:['ignore','inherit','inherit']});
-    await waitForPort(Number(config.databaseUrl.port));
-  }
-  const pool=new Pool({connectionString:config.databaseUrl.toString(),password:config.password,max:2,
-    application_name:'factact_hosted_migration_runner'});
-  const client=await pool.connect();
+  let pool:Pool|undefined;
+  let client:PoolClient|undefined;
   try{
+    if(config.environment==='hosted'){
+      proxy=spawn('/cloud-sql-proxy',['--address','127.0.0.1','--port',config.databaseUrl.port,
+        '--private-ip',config.connectionName],{stdio:['ignore','inherit','inherit'],signal:abort.signal});
+      await waitForPort(Number(config.databaseUrl.port),proxy);
+    }
+    pool=new Pool({connectionString:config.databaseUrl.toString(),password:config.password,max:2,
+      application_name:'factact_hosted_migration_runner'});
+    client=await pool.connect();
+    client.once('error',()=>abort.abort(Error('MIGRATION_DATABASE_CONNECTION_LOST')));
     const before=await acquireGate(client,verified.versions);
-    if(before.state==='INSTALLED')await installedReadback(client);
+    if(before.state==='INSTALLED')await installedReadback(client,ledger);
     if(config.mode==='apply'){
-      await run(config.supabaseBin,['db','push','--db-url',config.databaseUrl.toString(),
-        '--include-all','--skip-vault','--yes','--workdir',process.cwd()],
-      {...env,PGPASSWORD:config.password,PGSSLMODE:'disable'});
+      await run(config.supabaseBin,['db','push',`--remote=${config.databaseUrl.toString()}`,
+        '--include-all','--skip-vault','--yes','--workdir',dirname(dirname(config.migrationsPath))],
+      cliEnv,false,abort.signal,config.cliTimeoutMs);
     }
     const after=await readDatabaseState(client,verified.versions);
     if(config.mode==='apply'&&after.state!=='INSTALLED')throw Error('MIGRATION_GATE_APPLY_INCOMPLETE');
-    const readback=after.state==='INSTALLED'?await installedReadback(client):null;
+    const readback=after.state==='INSTALLED'?await installedReadback(client,ledger):null;
     const evidence={result:'PASS',mode:config.mode,environment:config.environment,
       target:{project:config.project,instance:config.instance,database:config.database},
       application:{commit:EXPECTED.applicationCommit,tree:EXPECTED.applicationTree},
@@ -190,9 +269,14 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
     console.log(JSON.stringify(evidence));
     return evidence;
   }finally{
-    await client.query(`select pg_advisory_unlock(hashtext('factact-hosted-migration-v1'))`).catch(()=>{});
-    client.release();await pool.end();
-    if(proxy){proxy.kill('SIGTERM');await new Promise(ok=>proxy?.once('exit',ok));}
+    process.removeListener('SIGINT',abortOnSignal);process.removeListener('SIGTERM',abortOnSignal);
+    await client?.query(`select pg_advisory_unlock(hashtext('factact-hosted-migration-v1'))`).catch(()=>{});
+    client?.release();await pool?.end().catch(()=>{});
+    if(proxy&&proxy.exitCode===null){
+      proxy.kill('SIGTERM');
+      await Promise.race([new Promise(ok=>proxy?.once('exit',ok)),new Promise(ok=>setTimeout(ok,5_000))]);
+      if(proxy.exitCode===null)proxy.kill('SIGKILL');
+    }
   }
 }
 

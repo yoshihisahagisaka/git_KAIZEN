@@ -340,4 +340,6 @@ Sections above preserve historical evidence, including the then-current 34 migra
 
 The current D3-D candidate is commit `d2ef290a4a186423fba85d5b7e06e7ff2ecec273`, tree `b65b236389959524e92b3b6b46aa27f10f7ac19e`, with 73 migrations, 57 FORCE RLS tables, 49 executor-owned functions and 27 runtime RPCs. Current hosted preparation and STOP conditions are defined in `docs/factact-d3d-hosted-migration-runner-runbook-20261206.md`. Historical proof remains unchanged; current execution must use the immutable D3-D manifest and fresh independent read-back.
 
+The D3-E runner security update replaces the runner-only CLI with checksum-pinned Supabase CLI 3.5.0 and adds an immutable exact ACL ledger. Its isolated evidence is recorded in `docs/factact-d3e-migration-runner-security-evidence-20261206.md`. This does not replace the historical G5 evidence and does not authorize Hosted execution: use the D3-E hosted execution gate in the D3-D runbook, the final reviewed image digest, and a fresh independent target/backup/RLS/ACL read-back.
+
 Hosted Migration, application deployment and external notification remain No-Go. Billing availability, an existing Cloud SQL instance, or a successful Role Probe does not by itself authorize migration or deployment.
