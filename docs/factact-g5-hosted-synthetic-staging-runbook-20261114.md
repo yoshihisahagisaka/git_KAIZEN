@@ -333,3 +333,11 @@ credential、Secret value、token、実メールアドレスは証跡へ出力�
 - Hosted Migration / Deploy: **No-Go**
 
 Billing quota解除だけでHosted実行Goにはならず、Hosted Migration / Deployへ自動進行しない。レビュー、G2 read-back、実Principal、空DB、Proxy digest、Synthetic identities、個別Goをすべて満たしてから開始する。
+
+## 11. Current D3-D execution conditions (2026-12-06)
+
+Sections above preserve historical evidence, including the then-current 34 migrations and 31 RLS tables. They are not the execution counts for the current candidate.
+
+The current D3-D candidate is commit `d2ef290a4a186423fba85d5b7e06e7ff2ecec273`, tree `b65b236389959524e92b3b6b46aa27f10f7ac19e`, with 73 migrations, 57 FORCE RLS tables, 49 executor-owned functions and 27 runtime RPCs. Current hosted preparation and STOP conditions are defined in `docs/factact-d3d-hosted-migration-runner-runbook-20261206.md`. Historical proof remains unchanged; current execution must use the immutable D3-D manifest and fresh independent read-back.
+
+Hosted Migration, application deployment and external notification remain No-Go. Billing availability, an existing Cloud SQL instance, or a successful Role Probe does not by itself authorize migration or deployment.
