@@ -1,0 +1,425 @@
+{
+  "executorFunctions": [
+    {
+      "signature": "factact.affiliated_person_confirm_session(text,uuid,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.affiliated_person_propose_session(text,uuid,uuid,uuid,text,text,text,boolean,text,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.affiliated_person_queue_session(text,uuid,uuid,text,integer,uuid)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_add_confirm_session(text,uuid,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_add_directory_session(text,text,integer,uuid)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_add_propose_session(text,uuid,uuid,uuid,uuid,text[],text,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_add_queue_session(text,uuid,uuid,text,integer,uuid)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_lifecycle_confirm_session(text,uuid,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_lifecycle_propose_session(text,uuid,uuid,uuid,uuid,text,integer,timestamp with time zone,text,text,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.contact_lifecycle_queue_session(text,uuid,uuid,text,integer,uuid)",
+      "owner": "factact_contact_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_confirm_change(uuid,uuid,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_confirm_observation_session(text,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_pending_observation_reviews_session(text,integer,timestamp with time zone,uuid)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_propose_change(uuid,uuid,jsonb)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_propose_change_pre_s3c1a(uuid,uuid,jsonb)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_propose_observation_session(text,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_record_observation_session(text,jsonb)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.device_scoped_registry_read(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.initial_org_import_confirm_batch_session(text,uuid,uuid[],text)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.initial_org_import_confirm_session(text,uuid,text)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.initial_org_import_propose_session(text,uuid,uuid,uuid,text,integer,text,text,boolean,boolean,text)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.initial_org_import_queue_session(text,uuid,text,integer,uuid)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.initial_org_import_return_session(text,uuid,text)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.join_assignable_devices(uuid,uuid,uuid,boolean)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.propose_observed_device_field_change(uuid,uuid,uuid,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.record_support_device_field_observation(uuid,uuid,jsonb)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.registry_commit_display_name(uuid,uuid,uuid)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.registry_propose_display_name(uuid,uuid,uuid,uuid,uuid,uuid,text,text,bigint)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.registry_return_display_name(uuid,uuid,uuid,text)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact.registry_verify_display_name(uuid,uuid,uuid,text)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.affiliated_person_check_distinct(uuid,uuid,text,boolean)",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.affiliated_person_name_key(text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.contact_add_authorized(uuid,uuid,uuid,uuid,uuid,text[])",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.contact_add_lock_context(uuid,uuid,uuid,uuid,uuid,uuid)",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.contact_add_numbers(text[])",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.contact_lifecycle_ops(text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.contact_lifecycle_validate(text,text,text,timestamp with time zone,timestamp with time zone,timestamp with time zone,timestamp with time zone,text,text)",
+      "owner": "factact_contact_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.device_command_authorized(uuid,uuid,uuid,uuid,uuid,uuid,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.device_propose_change_internal(uuid,uuid,jsonb)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.initial_import_authorized(uuid,uuid,uuid,uuid,text[])",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.initial_import_lock_context(uuid,uuid,uuid)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.initial_import_name_key(text)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.initial_import_own_affiliation(uuid,uuid,uuid,uuid,uuid,uuid)",
+      "owner": "factact_initial_import_executor",
+      "prosecdef": false,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.registry_display_name_policy_eligibility(uuid,uuid,uuid,uuid,uuid)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.registry_edit_authorized(uuid,uuid,uuid,uuid,uuid,text)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.registry_policy_activation_decision(uuid,uuid,uuid,uuid,uuid)",
+      "owner": "factact_registry_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.require_bound_device_field_verification()",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    },
+    {
+      "signature": "factact_private.support_device_observation_authorized(uuid,uuid,uuid,uuid,uuid,uuid,text)",
+      "owner": "factact_device_executor",
+      "prosecdef": true,
+      "proconfig": [
+        "search_path=pg_catalog"
+      ]
+    }
+  ],
+  "runtimeRpcSignatures": [
+    "factact.affiliated_person_confirm_session(text,uuid,text)",
+    "factact.affiliated_person_propose_session(text,uuid,uuid,uuid,text,text,text,boolean,text,text)",
+    "factact.affiliated_person_queue_session(text,uuid,uuid,text,integer,uuid)",
+    "factact.contact_add_confirm_session(text,uuid,text)",
+    "factact.contact_add_directory_session(text,text,integer,uuid)",
+    "factact.contact_add_propose_session(text,uuid,uuid,uuid,uuid,text[],text,text)",
+    "factact.contact_add_queue_session(text,uuid,uuid,text,integer,uuid)",
+    "factact.contact_lifecycle_confirm_session(text,uuid,text)",
+    "factact.contact_lifecycle_propose_session(text,uuid,uuid,uuid,uuid,text,integer,timestamp with time zone,text,text,text)",
+    "factact.contact_lifecycle_queue_session(text,uuid,uuid,text,integer,uuid)",
+    "factact.device_confirm_change(uuid,uuid,uuid,text)",
+    "factact.device_confirm_observation_session(text,uuid,text)",
+    "factact.device_pending_observation_reviews_session(text,integer,timestamp with time zone,uuid)",
+    "factact.device_propose_change(uuid,uuid,jsonb)",
+    "factact.device_propose_observation_session(text,uuid,text)",
+    "factact.device_record_observation_session(text,jsonb)",
+    "factact.device_scoped_registry_read(uuid,uuid,uuid,uuid,uuid,uuid,integer,text,uuid)",
+    "factact.initial_org_import_confirm_batch_session(text,uuid,uuid[],text)",
+    "factact.initial_org_import_confirm_session(text,uuid,text)",
+    "factact.initial_org_import_propose_session(text,uuid,uuid,uuid,text,integer,text,text,boolean,boolean,text)",
+    "factact.initial_org_import_queue_session(text,uuid,text,integer,uuid)",
+    "factact.initial_org_import_return_session(text,uuid,text)",
+    "factact.join_assignable_devices(uuid,uuid,uuid,boolean)",
+    "factact.registry_commit_display_name(uuid,uuid,uuid)",
+    "factact.registry_propose_display_name(uuid,uuid,uuid,uuid,uuid,uuid,text,text,bigint)",
+    "factact.registry_return_display_name(uuid,uuid,uuid,text)",
+    "factact.registry_verify_display_name(uuid,uuid,uuid,text)"
+  ]
+}

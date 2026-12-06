@@ -9,13 +9,15 @@ Fixed application identity:
 - commit `d2ef290a4a186423fba85d5b7e06e7ff2ecec273`
 - tree `b65b236389959524e92b3b6b46aa27f10f7ac19e`
 - 73 ordered migrations, individually pinned by SHA-256
-- Supabase CLI `2.117.0`
+- Supabase CLI `3.5.0` installed from the official checksum-pinned x86_64 APK
 - PostgreSQL 17
 - 57 FORCE RLS tables
 - 49 executor-owned functions
 - 27 runtime RPCs
 
 The runner reuses `supabase_migrations.schema_migrations`; it does not create a second migration ledger. It never runs `migration repair`, an automatic down migration, database deletion, or broad role cleanup.
+
+The exact executor/RPC contract is also pinned in `scripts/cloud-sql-migration-acl-ledger.json`. Its compiled SHA-256 and the normalized-LF manifest SHA-256 are verified before any database action. Hosted execution does not accept path or timeout overrides.
 
 ## Separation of duties
 
@@ -30,6 +32,8 @@ Future GCP resources require a separate Go:
 - Artifact Registry repository containing an immutable, scanned runner digest.
 - Cloud Run Job using Direct VPC egress through `factact-staging-run` and no automatic retry.
 - Secret Manager versions pinned in the execution definition; values never appear in arguments or evidence.
+
+The principals allowed to build/update the Job, execute the Job, and approve a migration must be separately reviewed. An environment value such as `MIGRATION_APPLY_APPROVED=true` is not approval by itself. The approved Job must pin the reviewed image digest, command, target values, timeout, zero retries, Direct VPC path, Migration SA, and only the migration credential Secret. The Runtime SA and ordinary operators must not be able to update that definition or read the migration Secret. The isolated-test security gate is accepted only by the runner's isolated environment contract and must not be configured on a Hosted Job.
 
 ## Fixed target
 
@@ -73,6 +77,8 @@ MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e
 
 The embedded, digest-pinned Cloud SQL Auth Proxy binds `127.0.0.1`, uses `--private-ip`, and terminates when the runner exits. The Job timeout and max retries must be explicitly configured as `1` execution / `0` retries at GCP creation time.
 
+The runner invokes Supabase CLI v3 with `--remote=<password-free local proxy URL>`. `PGPASSWORD` is supplied only to the process environment. The fixed work directory must contain the verified `supabase/migrations` path; the runner rejects symlinks or alternate Hosted paths.
+
 ## Fail-closed STOP conditions
 
 Stop without cleanup of business objects, repair or retry when any of these differ:
@@ -97,4 +103,19 @@ Evidence excludes passwords, tokens, personal identifiers and full connection st
 
 ## D3-D isolated acceptance
 
-`scripts/cloud-sql-migration-runner-acceptance.sh` uses uniquely named disposable Docker resources and PostgreSQL 17. It validates empty preflight, explicit approval, 73 migrations, exact no-op replay, concurrency denial, principal drift, unexpected schema and wrong target. It removes only its own container and network. It must run on `atlib-test-runner` with an immutable PostgreSQL digest and a scanned runner image.
+`scripts/cloud-sql-migration-runner-acceptance.sh` uses uniquely named disposable Docker resources and PostgreSQL 17. It validates empty preflight, explicit approval, 73 migrations, exact no-op replay, concurrency denial, principal drift, unexpected schema/public objects, same-count RPC substitution, wrong target, CLI failure/timeout, lock-connection loss and credential non-exposure. `scripts/cloud-sql-migration-cli-compatibility.sh` separately verifies v2-full-to-v3-no-op and v2-partial-to-v3-resume behavior. The harness removes only its own container, network and temporary directory. It must run on `atlib-test-runner` with an immutable PostgreSQL digest and a scanned runner image.
+
+## D3-E hosted execution gate
+
+The D3-E runner may be proposed for Hosted use only after all of the following are independently read back:
+
+- repository HEAD/tree, migration manifest and ACL ledger match the reviewed commit;
+- the deployed Job references the reviewed immutable runner image digest and no mutable tag;
+- runner SBOM and current Trivy database report CRITICAL 0 / HIGH 0;
+- the Job uses the dedicated Migration SA, private network path, zero retries and an explicit timeout;
+- only the Migration SA can access the pinned migration Secret version, and the Job has no administrator credential;
+- the execution caller cannot mutate the Job or Secret and has the separately approved migration execution authority;
+- PostgreSQL 17 target identity, backup/PITR/recovery point, empty-target preflight, Migration Principal attributes and advisory lock all pass;
+- Hosted security approval is recorded separately from the environment variables passed to the Job.
+
+Any mismatch is STOP. Do not update the Job, repair history, initialize the target, broaden IAM/SQL privileges, or retry automatically to make the gate pass. D3-E does not itself authorize creation of the Job, Database, roles, Secrets, IAM bindings, Hosted Migration, application deployment, or production merge.

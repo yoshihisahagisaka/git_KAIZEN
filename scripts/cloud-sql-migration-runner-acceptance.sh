@@ -8,10 +8,12 @@ IMAGE="${MIGRATION_RUNNER_IMAGE:-factact-d3d-migration-runner:local}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:?POSTGRES_IMAGE must be an immutable PostgreSQL 17 digest}"
 PASSWORD="${D3D_DATABASE_PASSWORD:?D3D_DATABASE_PASSWORD is required}"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/factact-d3e.XXXXXX")"
 
 cleanup() {
   docker rm -f "$POSTGRES" >/dev/null 2>&1 || true
   docker network rm "$NETWORK" >/dev/null 2>&1 || true
+  rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT INT TERM
 
@@ -30,6 +32,37 @@ runner() {
     -e MIGRATION_APPROVAL_ID="${MIGRATION_APPROVAL_ID:-}" \
     -e MIGRATION_SECURITY_GATE="${MIGRATION_SECURITY_GATE:-}" \
     "$IMAGE"
+}
+
+runner_with_assets() {
+  manifest="$1"
+  migrations="$2"
+  docker run --rm --network "container:$POSTGRES" \
+    -v "$manifest:/tmp/manifest.json:ro" -v "$migrations:/tmp/workdir/supabase/migrations:ro" \
+    -e MIGRATION_ENVIRONMENT=isolated -e MIGRATION_MANIFEST_PATH=/tmp/manifest.json \
+    -e MIGRATIONS_PATH=/tmp/workdir/supabase/migrations \
+    -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+    -e MIGRATION_DATABASE_PASSWORD="$PASSWORD" -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
+    -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
+    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
+    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e "$IMAGE"
+}
+
+runner_with_cli() {
+  cli="$1"
+  timeout="$2"
+  docker run --rm --network "container:$POSTGRES" -v "$cli:/tmp/supabase:ro" \
+    -e SUPABASE_BIN=/tmp/supabase -e MIGRATION_CLI_TIMEOUT_MS="$timeout" \
+    -e MIGRATION_MODE=apply -e MIGRATION_ENVIRONMENT=isolated \
+    -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+    -e MIGRATION_DATABASE_PASSWORD="$PASSWORD" -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
+    -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
+    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
+    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLY_APPROVED=true -e MIGRATION_APPROVAL_ID="isolated-$RUN_ID-cli" \
+    -e MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED "$IMAGE"
 }
 
 expect_failure() {
@@ -66,6 +99,21 @@ SQL
 
 docker build --pull=false -f "$ROOT/scripts/cloud-sql-migration-runner.Dockerfile" -t "$IMAGE" "$ROOT"
 
+# A changed manifest is rejected even when the changed SQL hash is also updated.
+cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest.json"
+sed -i 's/d2ef290a/d2ef290b/' "$TMP_DIR/manifest.json"
+expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
+  "$TMP_DIR/manifest.json" "$ROOT/supabase/migrations"
+cp -R "$ROOT/supabase/migrations" "$TMP_DIR/migrations"
+cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest-with-sql.json"
+last_file="$(find "$TMP_DIR/migrations" -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n1)"
+old_hash="$(sha256sum "$TMP_DIR/migrations/$last_file" | cut -d' ' -f1)"
+printf '\n-- synthetic simultaneous change\n' >>"$TMP_DIR/migrations/$last_file"
+new_hash="$(sha256sum "$TMP_DIR/migrations/$last_file" | cut -d' ' -f1)"
+sed -i "s/$old_hash/$new_hash/" "$TMP_DIR/manifest-with-sql.json"
+expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
+  "$TMP_DIR/manifest-with-sql.json" "$TMP_DIR/migrations"
+
 # Default mode is read-only and accepts an exact empty target.
 runner >"$RUN_ID-preflight-empty.json"
 cat "$RUN_ID-preflight-empty.json"
@@ -76,6 +124,11 @@ docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
 expect_failure MIGRATION_GATE_UNEXPECTED_EXISTING_OBJECTS runner
 docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'drop schema d3d_unexpected' >/dev/null
+docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'create table public.d3e_unexpected(id integer)' >/dev/null
+expect_failure MIGRATION_GATE_UNEXPECTED_EXISTING_OBJECTS runner
+docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'drop table public.d3e_unexpected' >/dev/null
 
 # Apply is impossible without both explicit approval and the isolated security gate.
 MIGRATION_MODE=apply expect_failure MIGRATION_GATE_APPLY_NOT_APPROVED runner
@@ -90,6 +143,81 @@ MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
 MIGRATION_APPROVAL_ID="isolated-$RUN_ID-noop" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
   runner >"$RUN_ID-noop.json"
 cat "$RUN_ID-noop.json"
+
+# Equal counts cannot hide a swapped runtime RPC permission.
+docker exec -i -e PGPASSWORD="$PASSWORD" "$POSTGRES" psql -X -v ON_ERROR_STOP=1 \
+  -U postgres -d factact_staging <<'SQL' >/dev/null
+set role factact_contact_executor;
+revoke execute on function factact.affiliated_person_confirm_session(text,uuid,text) from factact_runtime;
+reset role;
+set role factact_device_executor;
+grant execute on function factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text) to factact_runtime;
+reset role;
+SQL
+swapped="$(docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
+  -U postgres -d factact_staging -c "select has_function_privilege('factact_runtime','factact.affiliated_person_confirm_session(text,uuid,text)','EXECUTE'),has_function_privilege('factact_runtime','factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text)','EXECUTE')")"
+if [ "$swapped" != 'f|t' ]; then echo "runtime RPC swap fixture failed: $swapped" >&2; exit 1; fi
+expect_failure MIGRATION_GATE_RUNTIME_ALLOWLIST_MISMATCH runner
+docker exec -i -e PGPASSWORD="$PASSWORD" "$POSTGRES" psql -X -v ON_ERROR_STOP=1 \
+  -U postgres -d factact_staging <<'SQL' >/dev/null
+set role factact_device_executor;
+revoke execute on function factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text) from factact_runtime;
+reset role;
+set role factact_contact_executor;
+grant execute on function factact.affiliated_person_confirm_session(text,uuid,text) to factact_runtime;
+reset role;
+SQL
+
+# CLI failure and timeout fail closed and never emit successful evidence.
+cat >"$TMP_DIR/fail-cli" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then echo 3.5.0; exit 0; fi
+exit 23
+SH
+chmod 0555 "$TMP_DIR/fail-cli"
+expect_failure MIGRATION_CLI_FAILED runner_with_cli "$TMP_DIR/fail-cli" 5000
+cat >"$TMP_DIR/slow-cli" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then echo 3.5.0; exit 0; fi
+sleep 30
+SH
+chmod 0555 "$TMP_DIR/slow-cli"
+expect_failure MIGRATION_CLI_TIMEOUT runner_with_cli "$TMP_DIR/slow-cli" 1000
+
+# Losing the lock-owning database connection aborts the CLI child promptly.
+lock_loss_log="$RUN_ID-lock-connection-loss.log"
+lock_loss_started="$(date +%s)"
+runner_with_cli "$TMP_DIR/slow-cli" 30000 >"$lock_loss_log" 2>&1 &
+lock_loss_runner_pid=$!
+lock_backend_pid=''
+for _ in $(seq 1 30); do
+  lock_backend_pid="$(docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+    psql -X -At -v ON_ERROR_STOP=1 -U postgres -d factact_staging \
+    -c "select pid from pg_stat_activity where application_name='factact_hosted_migration_runner' and usename='factact_migrator' order by backend_start desc limit 1")"
+  if [ -n "$lock_backend_pid" ]; then break; fi
+  sleep 1
+done
+if [ -z "$lock_backend_pid" ]; then
+  echo 'lock-owning migration connection was not observed' >&2
+  kill "$lock_loss_runner_pid" 2>/dev/null || true
+  wait "$lock_loss_runner_pid" 2>/dev/null || true
+  exit 1
+fi
+docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+  psql -X -At -v ON_ERROR_STOP=1 -U postgres -d factact_staging \
+  -c "select pg_terminate_backend($lock_backend_pid)" | grep -Fx t >/dev/null
+if wait "$lock_loss_runner_pid"; then
+  echo 'runner succeeded after its lock-owning connection was terminated' >&2
+  exit 1
+fi
+lock_loss_elapsed="$(( $(date +%s) - lock_loss_started ))"
+if [ "$lock_loss_elapsed" -gt 15 ]; then
+  echo "runner did not abort promptly after lock connection loss: ${lock_loss_elapsed}s" >&2
+  exit 1
+fi
+grep -E 'MIGRATION_DATABASE_CONNECTION_LOST|operation was aborted|The operation was aborted' \
+  "$lock_loss_log" >/dev/null
+rm -f "$lock_loss_log"
 
 # A concurrent holder of the same gate prevents execution.
 docker exec -d -e PGPASSWORD="$PASSWORD" "$POSTGRES" sh -c \
@@ -117,5 +245,11 @@ if docker run --rm --network "container:$POSTGRES" \
 fi
 grep -F MIGRATION_GATE_TARGET_MISMATCH "$RUN_ID-target.log" >/dev/null
 rm -f "$RUN_ID-target.log"
+
+# Synthetic credentials must not appear in any retained acceptance evidence.
+if grep -R -F --include="$RUN_ID-*" "$PASSWORD" . >/dev/null 2>&1; then
+  echo 'database credential was exposed in acceptance evidence' >&2
+  exit 1
+fi
 
 echo "D3D_ACCEPTANCE_PASS run_id=$RUN_ID"

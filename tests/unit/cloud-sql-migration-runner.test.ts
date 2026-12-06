@@ -1,8 +1,8 @@
-import {mkdtemp,mkdir,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {afterEach,describe,expect,it} from 'vitest';
-import {loadRunnerConfig,verifyMigrationManifest} from '../../scripts/cloud-sql-migration-runner.js';
+import {loadRunnerConfig,readAclLedger,verifyMigrationManifest} from '../../scripts/cloud-sql-migration-runner.js';
 
 const base={
   MIGRATION_DATABASE_URL:'postgresql://factact_migrator@127.0.0.1:5432/factact_staging',
@@ -29,16 +29,34 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     const config=loadRunnerConfig({...base,MIGRATION_MODE:'apply',MIGRATION_APPLY_APPROVED:'true',
       MIGRATION_APPROVAL_ID:'D3D-ISOLATED-20261206',MIGRATION_SECURITY_GATE:'ISOLATED_TEST_APPROVED'});
     expect(config.mode).toBe('apply');expect(config.applyApproved).toBe(true);
+    expect(()=>loadRunnerConfig({...base,MIGRATION_ENVIRONMENT:'hosted',
+      INSTANCE_CONNECTION_NAME:'pj-factact:asia-northeast1:factact-staging-pg17',
+      MIGRATION_MANIFEST_PATH:'C:/tmp/alternate.json'}))
+      .toThrow('MIGRATION_GATE_HOSTED_PATH_OVERRIDE');
+    expect(loadRunnerConfig({...base,MIGRATION_CLI_TIMEOUT_MS:'1000'}).cliTimeoutMs).toBe(1000);
+    expect(()=>loadRunnerConfig({...base,MIGRATION_CLI_TIMEOUT_MS:'999'}))
+      .toThrow('MIGRATION_GATE_CLI_TIMEOUT_INVALID');
   });
 
-  it('rejects a changed migration and an unexpected manifest file set',async()=>{
+  it('accepts only the canonical manifest and rejects a self-consistent replacement',async()=>{
     const root=await mkdtemp(resolve(tmpdir(),'factact-manifest-'));directories.push(root);
-    const migrations=resolve(root,'migrations');await mkdir(migrations);
-    await writeFile(resolve(migrations,'20260101000000_one.sql'),'select 1;');
+    const migrations=resolve('supabase/migrations');
     const manifest=resolve(root,'manifest.json');
-    await writeFile(manifest,JSON.stringify({applicationCommit:base.MIGRATION_APPLICATION_COMMIT,
-      applicationTree:base.MIGRATION_APPLICATION_TREE,migrations:[]}));
+    const canonical=await readFile(resolve('scripts/cloud-sql-migration-manifest.json'),'utf8');
+    await writeFile(manifest,canonical.replace('d2ef290a','d2ef290b'));
     await expect(verifyMigrationManifest(manifest,migrations))
-      .rejects.toThrow('MIGRATION_GATE_MANIFEST_METADATA_MISMATCH');
+      .rejects.toThrow('MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH');
+  });
+
+  it('pins the exact executor and runtime ACL ledger',async()=>{
+    const canonical=resolve('scripts/cloud-sql-migration-acl-ledger.json');
+    const ledger=await readAclLedger(canonical);
+    expect(ledger.executorFunctions).toHaveLength(49);
+    expect(ledger.runtimeRpcSignatures).toHaveLength(27);
+    const root=await mkdtemp(resolve(tmpdir(),'factact-acl-ledger-'));directories.push(root);
+    const changed=resolve(root,'ledger.json');
+    await writeFile(changed,(await readFile(canonical,'utf8')).replace(
+      'factact.affiliated_person_confirm_session','factact.changed_confirm_session'));
+    await expect(readAclLedger(changed)).rejects.toThrow('MIGRATION_GATE_ACL_LEDGER_HASH_MISMATCH');
   });
 });
