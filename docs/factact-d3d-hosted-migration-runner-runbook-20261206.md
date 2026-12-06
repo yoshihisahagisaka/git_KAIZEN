@@ -98,4 +98,3 @@ Evidence excludes passwords, tokens, personal identifiers and full connection st
 ## D3-D isolated acceptance
 
 `scripts/cloud-sql-migration-runner-acceptance.sh` uses uniquely named disposable Docker resources and PostgreSQL 17. It validates empty preflight, explicit approval, 73 migrations, exact no-op replay, concurrency denial, principal drift, unexpected schema and wrong target. It removes only its own container and network. It must run on `atlib-test-runner` with an immutable PostgreSQL digest and a scanned runner image.
-

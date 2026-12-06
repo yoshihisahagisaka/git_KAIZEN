@@ -49,4 +49,3 @@ Retain the immutable Git/tree/image digests, CI, migration ledger, RLS/ACL read-
 STOP if approved source material or identity mapping is missing; customer isolation is uncertain; security gate is not approved; a real notification/customer record would be used without approval; backup/recovery cannot be demonstrated; or any acceptance uses a placeholder as an approved procedure.
 
 Outstanding operational readiness is not equivalent to a request for new Core objects. Any discovered product gap returns to the normal Canonical/Decision process.
-
