@@ -2,6 +2,22 @@
 
 Status: **LOCAL PREPARATION PASS / HOSTED EXECUTION NO-GO**, 2026-11-14.
 
+## D3-A addendum: Cloud SQL role compatibility probe (2026-12-05)
+
+Before creating a Staging database or applying any of the 73 migrations, run
+the separately approved Cloud SQL PostgreSQL 17 Role Probe defined in
+`docs/factact-d3a-cloud-sql-role-probe-approval-20261205.md`. The probe is a
+transaction-rolled-back compatibility test and is not a Hosted Migration.
+
+The historical 34-migration / 31-table values below describe the 2026-11-14 G5
+evidence only. The current candidate ledger is 73 migrations, 57 ENABLE/FORCE
+RLS tables, 49 Executor-owned functions and 27 Runtime RPCs. Do not substitute
+the historical counts into a current execution gate.
+
+Cloud SQL creation, IAM changes, Role Probe execution, Hosted Migration, seed
+and deploy each require a separate explicit Go. `SECURITY_NO_GO` remains while
+the official Distroless image contains `libssl3t64 3.5.9-1~deb13u1`.
+
 ## D2-C addendum: Executor function ACL gate (2026-12-05)
 
 The current release candidate contains 73 ordered migrations. Migration 73
