@@ -13,6 +13,8 @@ const base={
   MIGRATION_APPLICATION_TREE:'b65b236389959524e92b3b6b46aa27f10f7ac19e',
   MIGRATION_ENVIRONMENT:'isolated',
 };
+const hosted={...base,MIGRATION_ENVIRONMENT:'hosted',
+  INSTANCE_CONNECTION_NAME:'pj-factact:asia-northeast1:factact-staging-pg17'};
 const directories:string[]=[];
 afterEach(async()=>{for(const directory of directories.splice(0))await rm(directory,{recursive:true,force:true});});
 
@@ -37,6 +39,31 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     expect(loadRunnerConfig({...base,MIGRATION_CLI_TIMEOUT_MS:'1000'}).cliTimeoutMs).toBe(1000);
     expect(()=>loadRunnerConfig({...base,MIGRATION_CLI_TIMEOUT_MS:'999'}))
       .toThrow('MIGRATION_GATE_CLI_TIMEOUT_INVALID');
+  });
+
+  it('uses only fixed hosted paths and timeout while preserving isolated overrides',()=>{
+    const config=loadRunnerConfig(hosted);
+    expect(config.mode).toBe('preflight');
+    expect(config.supabaseBin).toBe('/usr/local/bin/supabase');
+    expect(config.cliTimeoutMs).toBe(900_000);
+    for(const override of [
+      {SUPABASE_BIN:'/usr/local/bin/supabase'},
+      {MIGRATION_MANIFEST_PATH:'/tmp/manifest.json'},
+      {MIGRATIONS_PATH:'/tmp/migrations'},
+      {MIGRATION_ACL_LEDGER_PATH:'/tmp/acl-ledger.json'},
+    ])expect(()=>loadRunnerConfig({...hosted,...override}))
+      .toThrow('MIGRATION_GATE_HOSTED_PATH_OVERRIDE');
+    expect(()=>loadRunnerConfig({...hosted,MIGRATION_CLI_TIMEOUT_MS:'900000'}))
+      .toThrow('MIGRATION_GATE_HOSTED_TIMEOUT_OVERRIDE');
+
+    const isolated=loadRunnerConfig({...base,SUPABASE_BIN:'/tmp/supabase',
+      MIGRATION_MANIFEST_PATH:'/tmp/manifest.json',MIGRATIONS_PATH:'/tmp/migrations',
+      MIGRATION_ACL_LEDGER_PATH:'/tmp/acl-ledger.json',MIGRATION_CLI_TIMEOUT_MS:'1000'});
+    expect(isolated.supabaseBin).toBe('/tmp/supabase');
+    expect(isolated.manifestPath).toBe('/tmp/manifest.json');
+    expect(isolated.migrationsPath).toBe('/tmp/migrations');
+    expect(isolated.aclLedgerPath).toBe('/tmp/acl-ledger.json');
+    expect(isolated.cliTimeoutMs).toBe(1000);
   });
 
   it('accepts only the canonical manifest and rejects a self-consistent replacement',async()=>{

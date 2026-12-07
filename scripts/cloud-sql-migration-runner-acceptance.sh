@@ -29,6 +29,7 @@ runner() {
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
     -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
     -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e SUPABASE_BIN=/usr/local/bin/supabase \
     -e MIGRATION_APPLY_APPROVED="${MIGRATION_APPLY_APPROVED:-false}" \
     -e MIGRATION_APPROVAL_ID="${MIGRATION_APPROVAL_ID:-}" \
     -e MIGRATION_SECURITY_GATE="${MIGRATION_SECURITY_GATE:-}" \
@@ -47,7 +48,8 @@ runner_with_assets() {
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
     -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e "$IMAGE"
+    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e SUPABASE_BIN=/usr/local/bin/supabase "$IMAGE"
 }
 
 runner_with_cli() {
@@ -99,6 +101,63 @@ create database factact_staging owner factact_migrator;
 SQL
 
 docker build --pull=false -f "$ROOT/scripts/cloud-sql-migration-runner.Dockerfile" -t "$IMAGE" "$ROOT"
+
+# Validate the completed image's Hosted contract without credentials, network,
+# Cloud SQL or GCP access before exercising the isolated database acceptance.
+if docker image inspect "$IMAGE" --format '{{range .Config.Env}}{{println .}}{{end}}' |
+  grep '^SUPABASE_BIN=' >/dev/null; then
+  echo 'completed image contains SUPABASE_BIN override' >&2
+  exit 1
+fi
+test "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')" = '65532:65532'
+docker run --rm --network none --entrypoint node "$IMAGE" --version | grep '^v24\.' >/dev/null
+test "$(docker run --rm --network none --entrypoint /usr/local/bin/supabase "$IMAGE" --version | head -n1)" = '3.5.0'
+
+docker run --rm --network none --entrypoint node \
+  -e MIGRATION_ENVIRONMENT=hosted -e MIGRATION_MODE=preflight \
+  -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+  -e MIGRATION_DATABASE_PASSWORD=synthetic-secret -e MIGRATION_TARGET_PROJECT=pj-factact \
+  -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
+  -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
+  -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
+  -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+  "$IMAGE" --input-type=module -e '
+    import("/app/runner.mjs").then(async m=>{
+      const c=m.loadRunnerConfig();
+      await m.verifyExecutionPaths(c);
+      const manifest=await m.verifyMigrationManifest(c.manifestPath,c.migrationsPath);
+      const acl=await m.readAclLedger(c.aclLedgerPath);
+      if(c.mode!=="preflight"||c.supabaseBin!=="/usr/local/bin/supabase"||c.cliTimeoutMs!==900000||
+        manifest.manifest.migrations.length!==73||acl.executorFunctions.length!==49||
+        acl.runtimeRpcSignatures.length!==27)throw Error("HOSTED_IMAGE_CONTRACT_MISMATCH");
+      console.log("HOSTED_IMAGE_CONTRACT_PASS");
+    }).catch(e=>{console.error(e.message);process.exit(1)});' | grep HOSTED_IMAGE_CONTRACT_PASS >/dev/null
+
+hosted_override() {
+  docker run --rm --network none \
+    -e MIGRATION_ENVIRONMENT=hosted -e MIGRATION_MODE=preflight \
+    -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+    -e MIGRATION_DATABASE_PASSWORD=synthetic-secret -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
+    -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
+    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
+    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e SUPABASE_BIN=/usr/local/bin/supabase "$IMAGE"
+}
+expect_failure MIGRATION_GATE_HOSTED_PATH_OVERRIDE hosted_override
+
+hosted_unapproved_apply() {
+  docker run --rm --network none \
+    -e MIGRATION_ENVIRONMENT=hosted -e MIGRATION_MODE=apply -e MIGRATION_APPLY_APPROVED=false \
+    -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+    -e MIGRATION_DATABASE_PASSWORD=synthetic-secret -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
+    -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
+    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
+    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e "$IMAGE"
+}
+expect_failure MIGRATION_GATE_APPLY_NOT_APPROVED hosted_unapproved_apply
+echo 'HOSTED_IMAGE_GATE_PASS'
 
 # A changed manifest is rejected even when the changed SQL hash is also updated.
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest.json"
