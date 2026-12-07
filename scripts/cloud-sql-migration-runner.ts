@@ -156,6 +156,21 @@ async function waitForPort(port:number,proxy?:ReturnType<typeof spawn>){
   throw Error('MIGRATION_GATE_PROXY_UNAVAILABLE');
 }
 
+export function monitorProxy(proxy:ReturnType<typeof spawn>,abort:AbortController){
+  const stop=(reason:Error)=>{if(!abort.signal.aborted)abort.abort(reason);};
+  const onError=(error:Error)=>stop(Error(`MIGRATION_GATE_PROXY_ERROR:${error.message}`));
+  const onExit=(code:number|null,signal:NodeJS.Signals|null)=>
+    stop(Error(`MIGRATION_GATE_PROXY_EXITED:${code??'signal'}:${signal??'none'}`));
+  const onClose=(code:number|null,signal:NodeJS.Signals|null)=>
+    stop(Error(`MIGRATION_GATE_PROXY_CLOSED:${code??'signal'}:${signal??'none'}`));
+  proxy.once('error',onError);proxy.once('exit',onExit);proxy.once('close',onClose);
+  return ()=>{
+    proxy.removeListener('error',onError);
+    proxy.removeListener('exit',onExit);
+    proxy.removeListener('close',onClose);
+  };
+}
+
 function assertApplyGate(config:RunnerConfig){
   if(config.mode!=='apply')return;
   if(!config.applyApproved||!config.approvalId||!/^[A-Za-z0-9._:-]{8,128}$/u.test(config.approvalId))
@@ -252,12 +267,14 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
   const abortOnSignal=()=>abort.abort(Error('MIGRATION_RUNNER_INTERRUPTED'));
   process.once('SIGINT',abortOnSignal);process.once('SIGTERM',abortOnSignal);
   let proxy:ReturnType<typeof spawn>|undefined;
+  let stopMonitoringProxy:(()=>void)|undefined;
   let pool:Pool|undefined;
   let client:PoolClient|undefined;
   try{
     if(config.environment==='hosted'){
       proxy=spawn('/cloud-sql-proxy',['--address','127.0.0.1','--port',config.databaseUrl.port,
         '--private-ip',config.connectionName],{stdio:['ignore','inherit','inherit'],signal:abort.signal});
+      stopMonitoringProxy=monitorProxy(proxy,abort);
       await waitForPort(Number(config.databaseUrl.port),proxy);
     }
     pool=new Pool({connectionString:config.databaseUrl.toString(),password:config.password,max:2,
@@ -274,6 +291,7 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
     const after=await readDatabaseState(client,verified.versions);
     if(config.mode==='apply'&&after.state!=='INSTALLED')throw Error('MIGRATION_GATE_APPLY_INCOMPLETE');
     const readback=after.state==='INSTALLED'?await installedReadback(client,ledger):null;
+    if(abort.signal.aborted)throw abort.signal.reason;
     const evidence={result:'PASS',mode:config.mode,environment:config.environment,
       target:{project:config.project,instance:config.instance,database:config.database},
       application:{commit:EXPECTED.applicationCommit,tree:EXPECTED.applicationTree},
@@ -283,6 +301,7 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
     return evidence;
   }finally{
     process.removeListener('SIGINT',abortOnSignal);process.removeListener('SIGTERM',abortOnSignal);
+    stopMonitoringProxy?.();
     await client?.query(`select pg_advisory_unlock(hashtext('factact-hosted-migration-v1'))`).catch(()=>{});
     client?.release();await pool?.end().catch(()=>{});
     if(proxy&&proxy.exitCode===null){

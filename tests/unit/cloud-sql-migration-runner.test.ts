@@ -1,8 +1,9 @@
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {tmpdir} from 'node:os';
+import {spawn} from 'node:child_process';
 import {afterEach,describe,expect,it} from 'vitest';
-import {loadRunnerConfig,readAclLedger,verifyMigrationManifest} from '../../scripts/cloud-sql-migration-runner.js';
+import {loadRunnerConfig,monitorProxy,readAclLedger,verifyMigrationManifest} from '../../scripts/cloud-sql-migration-runner.js';
 
 const base={
   MIGRATION_DATABASE_URL:'postgresql://factact_migrator@127.0.0.1:5432/factact_staging',
@@ -58,5 +59,20 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     await writeFile(changed,(await readFile(canonical,'utf8')).replace(
       'factact.affiliated_person_confirm_session','factact.changed_confirm_session'));
     await expect(readAclLedger(changed)).rejects.toThrow('MIGRATION_GATE_ACL_LEDGER_HASH_MISMATCH');
+  });
+
+  it('aborts on an unexpected hosted proxy exit and permits intentional cleanup after monitoring stops',async()=>{
+    const failed=spawn(process.execPath,['-e','process.exit(17)']);
+    const aborted=new AbortController();
+    monitorProxy(failed,aborted);
+    await new Promise<void>(ok=>failed.once('close',()=>ok()));
+    expect(aborted.signal.aborted).toBe(true);
+    expect((aborted.signal.reason as Error).message).toMatch(/^MIGRATION_GATE_PROXY_(EXITED|CLOSED):17:/u);
+
+    const cleanup=spawn(process.execPath,['-e','setTimeout(()=>{},10000)']);
+    const active=new AbortController();
+    const stop=monitorProxy(cleanup,active);stop();cleanup.kill('SIGTERM');
+    await new Promise<void>(ok=>cleanup.once('close',()=>ok()));
+    expect(active.signal.aborted).toBe(false);
   });
 });
