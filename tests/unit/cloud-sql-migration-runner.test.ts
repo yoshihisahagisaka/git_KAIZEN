@@ -28,6 +28,21 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
       .toThrow('MIGRATION_GATE_DATABASE_URL_INVALID');
   });
 
+  it('keeps the SCRAM secret byte-for-byte while rejecting missing, empty, embedded, and wrong-target inputs',()=>{
+    const password='synthetic !@#$%^&*()[]{}:;,+? secret';
+    expect(loadRunnerConfig({...base,MIGRATION_DATABASE_PASSWORD:password}).password).toBe(password);
+    expect(()=>loadRunnerConfig({...base,MIGRATION_DATABASE_PASSWORD:undefined}))
+      .toThrow('MIGRATION_GATE_MIGRATION_DATABASE_PASSWORD_MISSING');
+    expect(()=>loadRunnerConfig({...base,MIGRATION_DATABASE_PASSWORD:''}))
+      .toThrow('MIGRATION_GATE_MIGRATION_DATABASE_PASSWORD_MISSING');
+    expect(()=>loadRunnerConfig({...base,
+      MIGRATION_DATABASE_URL:'postgresql://factact_migrator:embedded@127.0.0.1:5432/factact_staging'}))
+      .toThrow('MIGRATION_GATE_DATABASE_URL_INVALID');
+    expect(()=>loadRunnerConfig({...base,
+      MIGRATION_DATABASE_URL:'postgresql://factact_migrator@127.0.0.1:5432/wrong_database'}))
+      .toThrow('MIGRATION_GATE_TARGET_MISMATCH');
+  });
+
   it('requires explicit apply inputs without weakening isolated or hosted scope',()=>{
     const config=loadRunnerConfig({...base,MIGRATION_MODE:'apply',MIGRATION_APPLY_APPROVED:'true',
       MIGRATION_APPROVAL_ID:'D3D-ISOLATED-20261206',MIGRATION_SECURITY_GATE:'ISOLATED_TEST_APPROVED'});

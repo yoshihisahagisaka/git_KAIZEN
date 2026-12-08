@@ -277,8 +277,9 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
       stopMonitoringProxy=monitorProxy(proxy,abort);
       await waitForPort(Number(config.databaseUrl.port),proxy);
     }
-    pool=new Pool({connectionString:config.databaseUrl.toString(),password:config.password,max:2,
-      application_name:'factact_hosted_migration_runner'});
+    pool=new Pool({host:config.databaseUrl.hostname,port:Number(config.databaseUrl.port),
+      user:decodeURIComponent(config.databaseUrl.username),database:config.database,password:config.password,
+      ssl:false,max:2,application_name:'factact_hosted_migration_runner'});
     client=await pool.connect();
     client.once('error',()=>abort.abort(Error('MIGRATION_DATABASE_CONNECTION_LOST')));
     const before=await acquireGate(client,verified.versions);

@@ -7,6 +7,9 @@ POSTGRES="${RUN_ID}-postgres"
 IMAGE="${MIGRATION_RUNNER_IMAGE:-factact-d3d-migration-runner:local}"
 POSTGRES_IMAGE="${POSTGRES_IMAGE:?POSTGRES_IMAGE must be an immutable PostgreSQL 17 digest}"
 PASSWORD="${D3D_DATABASE_PASSWORD:?D3D_DATABASE_PASSWORD is required}"
+WRONG_DATABASE_PASSWORD='synthetic-wrong-d3g6r2'
+WRONG_FALLBACK_PASSWORD='synthetic-wrong-fallback-d3g6r2'
+export MIGRATION_DATABASE_PASSWORD="$PASSWORD"
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/factact-d3e.XXXXXX")"
 chmod 0755 "$TMP_DIR"
@@ -23,7 +26,7 @@ runner() {
     -e MIGRATION_MODE="${MIGRATION_MODE:-preflight}" \
     -e MIGRATION_ENVIRONMENT=isolated \
     -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-    -e MIGRATION_DATABASE_PASSWORD="$PASSWORD" \
+    -e MIGRATION_DATABASE_PASSWORD \
     -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
@@ -44,7 +47,7 @@ runner_with_assets() {
     -e MIGRATION_ENVIRONMENT=isolated -e MIGRATION_MANIFEST_PATH=/tmp/manifest.json \
     -e MIGRATIONS_PATH=/tmp/workdir/supabase/migrations \
     -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-    -e MIGRATION_DATABASE_PASSWORD="$PASSWORD" -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
     -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
@@ -59,7 +62,7 @@ runner_with_cli() {
     -e SUPABASE_BIN=/tmp/supabase -e MIGRATION_CLI_TIMEOUT_MS="$timeout" \
     -e MIGRATION_MODE=apply -e MIGRATION_ENVIRONMENT=isolated \
     -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-    -e MIGRATION_DATABASE_PASSWORD="$PASSWORD" -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
     -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
@@ -85,20 +88,37 @@ expect_failure() {
 }
 
 docker network create "$NETWORK" >/dev/null
-docker run -d --name "$POSTGRES" --network "$NETWORK" \
-  -e POSTGRES_PASSWORD="$PASSWORD" -e POSTGRES_DB=postgres \
-  "$POSTGRES_IMAGE" >/dev/null
+POSTGRES_PASSWORD="$PASSWORD" docker run -d --name "$POSTGRES" --network "$NETWORK" \
+  -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
+  -e POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256" \
+  "$POSTGRES_IMAGE" -c password_encryption=scram-sha-256 >/dev/null
 
 for _ in $(seq 1 60); do
-  if docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+  if PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
     pg_isready -U postgres -d postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker exec -i -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
-  psql -X -v ON_ERROR_STOP=1 -v password="$PASSWORD" -U postgres -d postgres <<'SQL' >/dev/null
+MIGRATOR_PASSWORD="$PASSWORD" PGPASSWORD="$PASSWORD" docker exec -i \
+  -e PGPASSWORD -e MIGRATOR_PASSWORD "$POSTGRES" \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL' >/dev/null
+\getenv password MIGRATOR_PASSWORD
 create role factact_migrator login createrole noinherit nobypassrls nocreatedb noreplication password :'password';
 create database factact_staging owner factact_migrator;
 SQL
+
+# The runner and CLI share the PostgreSQL container network namespace and use
+# 127.0.0.1 TCP. Prove that the first matching host rule and stored verifier are
+# SCRAM without exposing the verifier itself.
+scram_hba="$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
+  psql -X -At -F '|' -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -c "select line_number,type,address,auth_method,error is null from pg_hba_file_rules where type like 'host%' order by line_number")"
+printf '%s\n' "$scram_hba" | awk -F '|' '
+  $2 ~ /^host/ && ($3=="127.0.0.1" || $3=="0.0.0.0/0" || $3=="all") {if($4!="scram-sha-256"||$5!="t")exit 1; found=1; exit}
+  END {if(!found)exit 1}'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
+  psql -X -At -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -c "select rolpassword like 'SCRAM-SHA-256$%' from pg_authid where rolname='factact_migrator'")" = 't'
+echo 'SCRAM_SERVER_CONTRACT_PASS'
 
 docker build --pull=false -f "$ROOT/scripts/cloud-sql-migration-runner.Dockerfile" -t "$IMAGE" "$ROOT"
 
@@ -113,10 +133,69 @@ test "$(docker image inspect "$IMAGE" --format '{{.Config.User}}')" = '65532:655
 docker run --rm --network none --entrypoint node "$IMAGE" --version | grep '^v24\.' >/dev/null
 test "$(docker run --rm --network none --entrypoint /usr/local/bin/supabase "$IMAGE" --version | head -n1)" = '3.5.0'
 
+# Reproduce the fixed pg 8.23.0 connectionString/password conflict, then prove
+# the discrete connection fields authenticate over the same SCRAM TCP route.
+TEST_DATABASE_PASSWORD="$PASSWORD" TEST_WRONG_DATABASE_PASSWORD="$WRONG_DATABASE_PASSWORD" \
+TEST_WRONG_FALLBACK_PASSWORD="$WRONG_FALLBACK_PASSWORD" \
+docker run --rm --network "container:$POSTGRES" --entrypoint node \
+  -e TEST_DATABASE_PASSWORD -e TEST_WRONG_DATABASE_PASSWORD -e TEST_WRONG_FALLBACK_PASSWORD \
+  "$IMAGE" --input-type=module -e '
+    import {Pool} from "pg";
+    const url="postgresql://factact_migrator@127.0.0.1:5432/factact_staging";
+    delete process.env.PGPASSWORD;
+    const oldPool=new Pool({connectionString:url,password:process.env.TEST_DATABASE_PASSWORD,max:1});
+    let oldFailed=false;
+    try{await oldPool.query("select 1");}catch(error){oldFailed=String(error?.message).includes("password must be a string");}
+    finally{await oldPool.end().catch(()=>{});}
+    if(!oldFailed)throw Error("SCRAM_OLD_POOL_REPRODUCTION_FAILED");
+    const pool=new Pool({host:"127.0.0.1",port:5432,user:"factact_migrator",database:"factact_staging",
+      password:process.env.TEST_DATABASE_PASSWORD,ssl:false,max:1,application_name:"factact_scram_acceptance"});
+    const result=await pool.query("select current_user actor,current_database() database");
+    await pool.end();
+    if(result.rows[0]?.actor!=="factact_migrator"||result.rows[0]?.database!=="factact_staging")
+      throw Error("SCRAM_DISCRETE_POOL_IDENTITY_MISMATCH");
+    const wrong=new Pool({host:"127.0.0.1",port:5432,user:"factact_migrator",database:"factact_staging",
+      password:process.env.TEST_WRONG_DATABASE_PASSWORD,ssl:false,max:1});
+    let sqlstate="";
+    try{await wrong.query("select 1");}catch(error){sqlstate=error?.code??"";}finally{await wrong.end().catch(()=>{});}
+    if(sqlstate!=="28P01")throw Error("SCRAM_WRONG_PASSWORD_NOT_REJECTED");
+    process.env.PGPASSWORD=process.env.TEST_WRONG_FALLBACK_PASSWORD;
+    const explicitCorrect=new Pool({host:"127.0.0.1",port:5432,user:"factact_migrator",database:"factact_staging",
+      password:process.env.TEST_DATABASE_PASSWORD,ssl:false,max:1});
+    await explicitCorrect.query("select 1");
+    await explicitCorrect.end();
+    process.env.PGPASSWORD=process.env.TEST_DATABASE_PASSWORD;
+    const explicitWrong=new Pool({host:"127.0.0.1",port:5432,user:"factact_migrator",database:"factact_staging",
+      password:process.env.TEST_WRONG_DATABASE_PASSWORD,ssl:false,max:1});
+    sqlstate="";
+    try{await explicitWrong.query("select 1");}catch(error){sqlstate=error?.code??"";}
+    finally{await explicitWrong.end().catch(()=>{});}
+    if(sqlstate!=="28P01")throw Error("SCRAM_PGPASSWORD_OVERRULED_EXPLICIT_PASSWORD");
+    delete process.env.PGPASSWORD;
+    console.log("SCRAM_NODE_POOL_PASS");' | grep SCRAM_NODE_POOL_PASS >/dev/null
+
+# Supabase CLI 3.5.0 receives a password-free URL plus PGPASSWORD only. A
+# dry-run proves SCRAM authentication before the normal approved apply below.
+cli_scram_dry_run() {
+  cli_password="$1"
+  PGPASSWORD="$cli_password" docker run --rm --network "container:$POSTGRES" --entrypoint /usr/local/bin/supabase \
+    -e HOME=/tmp/supabase-home -e NO_COLOR=1 -e PGSSLMODE=disable -e PGPASSWORD \
+    "$IMAGE" db push --remote=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+    --include-all --skip-vault --yes --dry-run --workdir /app
+}
+cli_scram_dry_run "$PASSWORD" >"$RUN_ID-cli-scram-dry-run.log" 2>&1
+if cli_scram_dry_run "$WRONG_DATABASE_PASSWORD" >"$RUN_ID-cli-scram-wrong.log" 2>&1; then
+  echo 'Supabase CLI accepted an incorrect SCRAM password' >&2
+  exit 1
+fi
+grep -E 'password authentication failed|28P01|failed to connect' "$RUN_ID-cli-scram-wrong.log" >/dev/null
+rm -f "$RUN_ID-cli-scram-wrong.log"
+echo 'SCRAM_SUPABASE_CLI_PASS'
+
 docker run --rm --network none --entrypoint node \
   -e MIGRATION_ENVIRONMENT=hosted -e MIGRATION_MODE=preflight \
   -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-  -e MIGRATION_DATABASE_PASSWORD=synthetic-secret -e MIGRATION_TARGET_PROJECT=pj-factact \
+  -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
   -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
   -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
   -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
@@ -137,7 +216,7 @@ hosted_override() {
   docker run --rm --network none \
     -e MIGRATION_ENVIRONMENT=hosted -e MIGRATION_MODE=preflight \
     -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-    -e MIGRATION_DATABASE_PASSWORD=synthetic-secret -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
     -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
@@ -150,7 +229,7 @@ hosted_unapproved_apply() {
   docker run --rm --network none \
     -e MIGRATION_ENVIRONMENT=hosted -e MIGRATION_MODE=apply -e MIGRATION_APPLY_APPROVED=false \
     -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-    -e MIGRATION_DATABASE_PASSWORD=synthetic-secret -e MIGRATION_TARGET_PROJECT=pj-factact \
+    -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
     -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
@@ -182,15 +261,15 @@ runner >"$RUN_ID-preflight-empty.json"
 cat "$RUN_ID-preflight-empty.json"
 
 # Unexpected objects fail closed; the harness removes only its own injected object.
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'create schema d3d_unexpected' >/dev/null
 expect_failure MIGRATION_GATE_UNEXPECTED_EXISTING_OBJECTS runner
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'drop schema d3d_unexpected' >/dev/null
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'create table public.d3e_unexpected(id integer)' >/dev/null
 expect_failure MIGRATION_GATE_UNEXPECTED_EXISTING_OBJECTS runner
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d factact_staging -c 'drop table public.d3e_unexpected' >/dev/null
 
 # Apply is impossible without both explicit approval and the isolated security gate.
@@ -208,7 +287,7 @@ MIGRATION_APPROVAL_ID="isolated-$RUN_ID-noop" MIGRATION_SECURITY_GATE=ISOLATED_T
 cat "$RUN_ID-noop.json"
 
 # Equal counts cannot hide a swapped runtime RPC permission.
-docker exec -i -e PGPASSWORD="$PASSWORD" "$POSTGRES" psql -X -v ON_ERROR_STOP=1 \
+PGPASSWORD="$PASSWORD" docker exec -i -e PGPASSWORD "$POSTGRES" psql -X -v ON_ERROR_STOP=1 \
   -U postgres -d factact_staging <<'SQL' >/dev/null
 set role factact_contact_executor;
 revoke execute on function factact.affiliated_person_confirm_session(text,uuid,text) from factact_runtime;
@@ -217,11 +296,11 @@ set role factact_device_executor;
 grant execute on function factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text) to factact_runtime;
 reset role;
 SQL
-swapped="$(docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
+swapped="$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
   -U postgres -d factact_staging -c "select has_function_privilege('factact_runtime','factact.affiliated_person_confirm_session(text,uuid,text)','EXECUTE'),has_function_privilege('factact_runtime','factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text)','EXECUTE')")"
 if [ "$swapped" != 'f|t' ]; then echo "runtime RPC swap fixture failed: $swapped" >&2; exit 1; fi
 expect_failure MIGRATION_GATE_RUNTIME_ALLOWLIST_MISMATCH runner
-docker exec -i -e PGPASSWORD="$PASSWORD" "$POSTGRES" psql -X -v ON_ERROR_STOP=1 \
+PGPASSWORD="$PASSWORD" docker exec -i -e PGPASSWORD "$POSTGRES" psql -X -v ON_ERROR_STOP=1 \
   -U postgres -d factact_staging <<'SQL' >/dev/null
 set role factact_device_executor;
 revoke execute on function factact.device_confirm_change_pre_s3c1a_replay_authority(uuid,uuid,uuid,text) from factact_runtime;
@@ -286,7 +365,7 @@ runner_with_cli "$TMP_DIR/slow-cli" 30000 >"$lock_loss_log" 2>&1 &
 lock_loss_runner_pid=$!
 lock_backend_pid=''
 for _ in $(seq 1 30); do
-  lock_backend_pid="$(docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+  lock_backend_pid="$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
     psql -X -At -v ON_ERROR_STOP=1 -U postgres -d factact_staging \
     -c "select pid from pg_stat_activity where application_name='factact_hosted_migration_runner' and usename='factact_migrator' order by backend_start desc limit 1")"
   if [ -n "$lock_backend_pid" ]; then break; fi
@@ -298,7 +377,7 @@ if [ -z "$lock_backend_pid" ]; then
   wait "$lock_loss_runner_pid" 2>/dev/null || true
   exit 1
 fi
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -At -v ON_ERROR_STOP=1 -U postgres -d factact_staging \
   -c "select pg_terminate_backend($lock_backend_pid)" | grep -Fx t >/dev/null
 if wait "$lock_loss_runner_pid"; then
@@ -315,22 +394,22 @@ grep -E 'MIGRATION_DATABASE_CONNECTION_LOST|operation was aborted|The operation 
 rm -f "$lock_loss_log"
 
 # A concurrent holder of the same gate prevents execution.
-docker exec -d -e PGPASSWORD="$PASSWORD" "$POSTGRES" sh -c \
+PGPASSWORD="$PASSWORD" docker exec -d -e PGPASSWORD "$POSTGRES" sh -c \
   "psql -X -U factact_migrator -d factact_staging -c \"select pg_advisory_lock(hashtext('factact-hosted-migration-v1')); select pg_sleep(12)\"" >/dev/null
 sleep 2
 expect_failure MIGRATION_GATE_CONCURRENT_EXECUTION runner
 
 # Principal drift is detected before any migration action.
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'alter role factact_migrator nocreaterole' >/dev/null
 expect_failure MIGRATION_GATE_PRINCIPAL_MISMATCH runner
-docker exec -e PGPASSWORD="$PASSWORD" "$POSTGRES" \
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'alter role factact_migrator createrole' >/dev/null
 
 # A wrong target is rejected before a database connection is attempted.
 if docker run --rm --network "container:$POSTGRES" \
   -e MIGRATION_DATABASE_URL=postgresql://factact_migrator@127.0.0.1:5432/wrong_database \
-  -e MIGRATION_DATABASE_PASSWORD="$PASSWORD" \
+  -e MIGRATION_DATABASE_PASSWORD \
   -e MIGRATION_TARGET_PROJECT=pj-factact -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
   -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
   -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
