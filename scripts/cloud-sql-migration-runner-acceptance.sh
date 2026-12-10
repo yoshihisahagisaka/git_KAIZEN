@@ -421,9 +421,26 @@ grep -F MIGRATION_GATE_TARGET_MISMATCH "$RUN_ID-target.log" >/dev/null
 rm -f "$RUN_ID-target.log"
 
 # Synthetic credentials must not appear in any retained acceptance evidence.
-if grep -R -F --include="$RUN_ID-*" "$PASSWORD" . >/dev/null 2>&1; then
-  echo 'database credential was exposed in acceptance evidence' >&2
-  exit 1
-fi
+# Pass only the environment variable name to Docker; the value never appears in
+# process arguments. Missing evidence, an unreadable file, an empty credential,
+# and a detected credential all fail closed.
+D3D_CREDENTIAL_SCAN_PASSWORD="$PASSWORD" docker run --rm --network none \
+  -e D3D_CREDENTIAL_SCAN_PASSWORD \
+  -e D3D_CREDENTIAL_SCAN_PREFIX="$RUN_ID-" \
+  -v "$PWD:/evidence:ro" --entrypoint node "$IMAGE" --input-type=module -e '
+    import {readdir,readFile} from "node:fs/promises";
+    const password=process.env.D3D_CREDENTIAL_SCAN_PASSWORD;
+    const prefix=process.env.D3D_CREDENTIAL_SCAN_PREFIX;
+    if(typeof password!=="string"||password.length===0)throw Error("CREDENTIAL_SCAN_PASSWORD_MISSING");
+    if(typeof prefix!=="string"||prefix.length===0)throw Error("CREDENTIAL_SCAN_PREFIX_MISSING");
+    const names=(await readdir("/evidence",{withFileTypes:true}))
+      .filter(entry=>entry.isFile()&&entry.name.startsWith(prefix)).map(entry=>entry.name).sort();
+    if(names.length===0)throw Error("CREDENTIAL_SCAN_EVIDENCE_MISSING");
+    const needle=Buffer.from(password);
+    for(const name of names){
+      const content=await readFile(`/evidence/${name}`);
+      if(content.includes(needle))throw Error("CREDENTIAL_SCAN_EXPOSURE_DETECTED");
+    }
+    console.log("CREDENTIAL_SCAN_PASS");' | grep -Fx CREDENTIAL_SCAN_PASS >/dev/null
 
 echo "D3D_ACCEPTANCE_PASS run_id=$RUN_ID"
