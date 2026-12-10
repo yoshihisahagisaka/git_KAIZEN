@@ -112,4 +112,3 @@ STOP before deployment if the Dockerfile correction is unreviewed; any HIGH/CRIT
 ## Current decision
 
 The existing Cloud SQL/database/network/migration foundation is technically reusable as the initial production foundation, subject to governance accepting the resource naming and replacing the Staging-only approval control with Production segregation. Application deployment is not ready today. The blocking gaps are the newly fixed Distroless HIGH, absent immutable application registry image, absent serving credentials/Secrets, absent approved OAuth HTTPS origin, absent strict browser perimeter, absent hosted identity-provisioning procedure, and missing final DB capacity read-back.
-
