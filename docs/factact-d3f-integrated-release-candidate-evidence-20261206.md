@@ -126,3 +126,11 @@ The authorized idempotency execution `factact-staging-migration-apply-d3h-npjcc`
 The Apply-capable Job and read-back Job were deleted and confirmed absent. Final read-back preserved the generation-3 preflight Job, immutable image, Cloud SQL, database, 73 applied migrations, Secret, service accounts, private network and backup. There were no new permanent IAM/SA/Secret/VPC assets. The accepted Auth Proxy metrics warning remains without IAM expansion. Only backup storage and short Job-execution usage were added; exact cost awaits provider accounting.
 
 D3-H accepts the fixed Staging Hosted Migration only. Application deployment, merge, production release and overall security release remain unapproved; `SECURITY_NO_GO` remains in force.
+
+## D3-I production-premise fit/gap and application gate (2026-12-10)
+
+Read-only GCP inventory and fixed-source image validation are recorded in `factact-d3i-production-fit-gap-20261210.md`. The D3-H Cloud SQL/database/network/migration foundation is reusable, but no Cloud Run service, application image, serving Secret, approved HTTPS/OAuth origin, or strict browser access perimeter exists.
+
+A fresh scan of the currently pinned application base found HIGH `CVE-2026-136270` in `libc6 2.41-12+deb13u5`, fixed in `2.41-12+deb13u6`. The official signed Distroless index `sha256:51e7a46572a894c9c7be64145d557fc3f9ae167d52b86aa9dcf8daea99d06e55` contains the fixed libc and OpenSSL packages. An isolation-only completed build using only that base change returned CRITICAL 0 / HIGH 0, Node.js 24.24.0 and UID/GID 65532. The repository Dockerfile was not changed in D3-I. It requires a separately reviewed digest-only commit, CI, image acceptance, immutable Registry publication and Hosted startup acceptance.
+
+Application deployment remains NO-GO. `SECURITY_NO_GO`, Merge NO-GO and Production Release NO-GO remain in force.
