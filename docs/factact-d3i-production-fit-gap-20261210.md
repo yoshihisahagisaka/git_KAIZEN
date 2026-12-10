@@ -130,3 +130,15 @@ Browser acceptance confirmed that unauthenticated canonical access redirects to 
 A temporary SELECT-only read-back Job was attempted only to supplement capacity evidence. Its two executions failed at container exec before database access because the diagnostic command used a Node path absent from the fixed Migration Runner image. No SQL ran and no target state changed. The Job was deleted and independently confirmed absent. Hosted runtime and OIDC database authentication remain evidenced by the accepted application startup and Proxy connections, while exact capacity figures remain an explicit service-in Gate.
 
 D3-I2 therefore accepts the non-public deployment and startup boundary only. Formal service-in, Operator registration, business-data insertion, merge, Production release, and risk acceptance remain NO-GO. `SECURITY_NO_GO` remains in force pending the Product Owner's separate release decision and completion of the remaining service-in Gates.
+
+## D3-I2 residual gates and D3-J preparation (2026-12-11)
+
+A single temporary SELECT-only Job reused the accepted D3-H migration-runner image and private connection. Execution `factact-staging-d3i2-capacity-readback-p4zhg` succeeded once. Independent read-back returned PostgreSQL 17.12, migration history 73, FORCE RLS 57/57, executor functions 49, runtime RPC 27, unwanted PUBLIC/OIDC/migrator EXECUTE zero, ADMIN-only memberships 4 and Registry `RETURN_INSTALLED`.
+
+Capacity read-back returned `max_connections=100`, `superuser_reserved_connections=3`, `reserved_connections=0`, 97 usable slots, 11 current connections and 86 remaining slots. Runtime/OIDC configured maxima are 5/1. A conservative revision switch requires 12 serving slots plus 2 maintenance slots, for 14 total; 86 remained. Maximum Cloud Run instances 1 is therefore accepted without resizing or pool changes. The temporary Job was deleted and confirmed absent; no SQL mutation, migration, ACL change or database privilege change occurred.
+
+The IAP policy contains only the approved tester and no public principal. Existing D3-I2 evidence proves unauthenticated denial. No independent real request from an authenticated Google identity lacking IAP access was found, so that distinct negative case remains `UNKNOWN`; no IAM membership was added merely to manufacture evidence.
+
+Hosted initial registration is prepared in `factact-d3j-hosted-initial-registration-runbook-20261211.md` and `scripts/hosted-initial-operator-bootstrap.ts`. It preserves FORCE RLS and creates the approved Tenant, SCOPED Operator, explicit Roles, Google issuer/subject binding and Audit in one transaction. It does not create a Grant Approver, issue a Grant, expose an API or reuse development seed authority. Isolated acceptance covers create, exact duplicate no-op, stale/mismatched input, non-Migration principal rejection and complete rollback. Concrete registration remains separately approval-gated.
+
+`SECURITY_NO_GO`, service-in, real Operator/identity registration, Hosted business-data insertion, application redeployment, migration replay, merge and Production release remain NO-GO.

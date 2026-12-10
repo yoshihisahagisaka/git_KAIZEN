@@ -1,0 +1,164 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { Pool, type PoolClient } from 'pg';
+import { z } from 'zod';
+
+const googleIssuer='https://accounts.google.com';
+const roleSchema=z.enum(['ADMIN','OPERATOR','REVIEWER']);
+const approvalSchema=z.object({
+  approvalId:z.string().trim().min(1).max(200),
+  tenantId:z.uuid(),
+  tenantName:z.string().trim().min(1).max(500),
+  operatorId:z.uuid(),
+  operatorEmail:z.email(),
+  operatorDisplayName:z.string().trim().min(1).max(500),
+  roles:z.array(roleSchema).min(1),
+  readAuthorityMode:z.literal('SCOPED'),
+  issuer:z.literal(googleIssuer),
+  subject:z.string().min(1).max(1000),
+}).strict().superRefine((value,context)=>{
+  if(new Set(value.roles).size!==value.roles.length)
+    context.addIssue({code:'custom',path:['roles'],message:'Roles must be unique'});
+});
+const proofSchema=z.object({
+  issuer:z.literal(googleIssuer),
+  subject:z.string().min(1).max(1000),
+  verifiedAt:z.iso.datetime(),
+}).passthrough();
+
+export type HostedInitialOperatorApproval=z.infer<typeof approvalSchema>;
+export type HostedIdentityProof=z.infer<typeof proofSchema>;
+export type HostedInitialOperatorResult='CREATED'|'EXISTS';
+
+const policyName='hosted_initial_operator_bootstrap';
+const policyTables=['tenants','operators','operator_roles','audit_events'] as const;
+
+export function validateHostedInitialOperatorInputs(
+  approvalInput:unknown,proofInput:unknown,now=Date.now(),
+):{approval:HostedInitialOperatorApproval;proof:HostedIdentityProof}{
+  const approval=approvalSchema.parse(approvalInput),proof=proofSchema.parse(proofInput);
+  const age=now-Date.parse(proof.verifiedAt);
+  if(age<0||age>10*60*1000)throw new Error('Fresh verified Google identity proof required');
+  if(proof.issuer!==approval.issuer||proof.subject!==approval.subject)
+    throw new Error('Verified Google identity does not match the approved issuer/subject');
+  return {approval:{...approval,roles:[...approval.roles].sort() as HostedInitialOperatorApproval['roles']},proof};
+}
+
+async function createPolicies(client:PoolClient,tenantId:string){
+  const existing=await client.query<{tablename:string}>(`select tablename from pg_policies
+    where schemaname='factact' and policyname=$1`,[policyName]);
+  if(existing.rowCount)throw new Error('Hosted bootstrap policy already exists; administrative review required');
+  await client.query(`select set_config('factact.tenant_id',$1,true)`,[tenantId]);
+  for(const table of policyTables){
+    const column=table==='tenants'?'id':'tenant_id';
+    await client.query(`create policy ${policyName} on factact.${table} to factact_migrator
+      using (${column}=factact.current_tenant_id())
+      with check (${column}=factact.current_tenant_id())`);
+  }
+}
+async function dropPolicies(client:PoolClient){
+  for(const table of policyTables)
+    await client.query(`drop policy ${policyName} on factact.${table}`);
+}
+
+async function registrationState(client:PoolClient,approval:HostedInitialOperatorApproval){
+  const tenant=await client.query(`select name,status from factact.tenants where id=$1`,[approval.tenantId]);
+  const operator=await client.query(`select tenant_id,email,display_name,status,read_authority_mode,request_portal_only
+    from factact.operators where id=$1`,[approval.operatorId]);
+  const roles=await client.query<{role:string}>(`select role from factact.operator_roles
+    where tenant_id=$1 and operator_id=$2 order by role`,[approval.tenantId,approval.operatorId]);
+  const identity=await client.query(`select issuer,subject,tenant_id,operator_id,status,is_login_default
+    from factact_private.operator_identities where issuer=$1 and subject=$2`,
+    [approval.issuer,approval.subject]);
+  const audit=await client.query(`select id from factact.audit_events where tenant_id=$1 and
+    event_type='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED' and metadata_json->>'approvalId'=$2`,
+    [approval.tenantId,approval.approvalId]);
+  return {tenant,operator,roles,identity,audit};
+}
+
+function exactExisting(state:Awaited<ReturnType<typeof registrationState>>,a:HostedInitialOperatorApproval){
+  const t=state.tenant.rows[0],o=state.operator.rows[0],i=state.identity.rows[0];
+  return state.tenant.rowCount===1&&t.name===a.tenantName&&t.status==='ACTIVE'&&
+    state.operator.rowCount===1&&o.tenant_id===a.tenantId&&o.email===a.operatorEmail&&
+    o.display_name===a.operatorDisplayName&&o.status==='ACTIVE'&&o.read_authority_mode==='SCOPED'&&
+    o.request_portal_only===false&&
+    JSON.stringify(state.roles.rows.map(row=>row.role))===JSON.stringify(a.roles)&&
+    state.identity.rowCount===1&&i.issuer===a.issuer&&i.subject===a.subject&&
+    i.tenant_id===a.tenantId&&i.operator_id===a.operatorId&&i.status==='ACTIVE'&&
+    i.is_login_default===true&&state.audit.rowCount===1;
+}
+
+export async function bootstrapHostedInitialOperator(
+  pool:Pool,approvalInput:unknown,proofInput:unknown,
+  options:{now?:number;injectFailure?:boolean}={},
+):Promise<HostedInitialOperatorResult>{
+  const {approval}=validateHostedInitialOperatorInputs(approvalInput,proofInput,options.now);
+  const client=await pool.connect();
+  try{
+    await client.query('begin');
+    const principal=await client.query<{current_user:string}>('select current_user');
+    if(principal.rows[0]?.current_user!=='factact_migrator')
+      throw new Error('Hosted initial registration requires the dedicated Migration Principal');
+    await client.query(`select pg_advisory_xact_lock(hashtextextended('factact:hosted-initial-operator-bootstrap',0))`);
+    await createPolicies(client,approval.tenantId);
+    const current=await registrationState(client,approval);
+    const any=current.tenant.rowCount||current.operator.rowCount||current.roles.rowCount||
+      current.identity.rowCount||current.audit.rowCount;
+    if(any){
+      if(!exactExisting(current,approval))
+        throw new Error('Existing Hosted registration is partial or different; no automatic overwrite');
+      await dropPolicies(client);
+      await client.query('commit');
+      return 'EXISTS';
+    }
+    const identityConflict=await client.query(`select 1 from factact_private.operator_identities
+      where (issuer=$1 and subject=$2) or (issuer=$1 and tenant_id=$3 and operator_id=$4) limit 1`,
+      [approval.issuer,approval.subject,approval.tenantId,approval.operatorId]);
+    if(identityConflict.rowCount)throw new Error('Google identity or Operator already has a different binding');
+    await client.query(`insert into factact.tenants(id,name,status) values($1,$2,'ACTIVE')`,
+      [approval.tenantId,approval.tenantName]);
+    await client.query(`insert into factact.operators
+      (id,tenant_id,email,display_name,status,read_authority_mode,request_portal_only)
+      values($1,$2,$3,$4,'ACTIVE','SCOPED',false)`,
+      [approval.operatorId,approval.tenantId,approval.operatorEmail,approval.operatorDisplayName]);
+    for(const role of approval.roles)await client.query(`insert into factact.operator_roles
+      (tenant_id,operator_id,role) values($1,$2,$3)`,[approval.tenantId,approval.operatorId,role]);
+    await client.query(`insert into factact_private.operator_identities
+      (issuer,subject,tenant_id,operator_id,status,is_login_default)
+      values($1,$2,$3,$4,'ACTIVE',true)`,
+      [approval.issuer,approval.subject,approval.tenantId,approval.operatorId]);
+    await client.query(`insert into factact.audit_events
+      (id,tenant_id,aggregate_type,aggregate_id,event_type,actor_operator_id,metadata_json)
+      values($1,$2,'OPERATOR',$3,'HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED',$3,$4::jsonb)`,
+      [randomUUID(),approval.tenantId,approval.operatorId,JSON.stringify({
+        approvalId:approval.approvalId,source:'verified-google-oidc',roles:approval.roles,
+        readAuthorityMode:'SCOPED',
+      })]);
+    if(options.injectFailure)await client.query('select 1/0');
+    await dropPolicies(client);
+    await client.query('commit');
+    return 'CREATED';
+  }catch(error){await client.query('rollback');throw error;}
+  finally{client.release();}
+}
+
+async function main(){
+  if(process.env.HOSTED_INITIAL_OPERATOR_BOOTSTRAP_APPROVED!=='true')
+    throw new Error('Explicit Hosted initial Operator bootstrap approval is required');
+  const databaseUrl=process.env.MIGRATION_DATABASE_URL;
+  const approvalFile=process.env.HOSTED_INITIAL_OPERATOR_APPROVAL_FILE;
+  const proofFile=process.env.HOSTED_IDENTITY_PROOF_FILE;
+  if(!databaseUrl||!approvalFile||!proofFile)throw new Error('Required bootstrap inputs are missing');
+  const pool=new Pool({connectionString:databaseUrl,max:1});
+  try{
+    const database=await pool.query<{current_database:string}>('select current_database()');
+    if(database.rows[0]?.current_database!=='factact_staging')throw new Error('Unexpected target database');
+    const result=await bootstrapHostedInitialOperator(pool,
+      JSON.parse(await readFile(approvalFile,'utf8')),JSON.parse(await readFile(proofFile,'utf8')));
+    console.log(`Hosted initial Operator bootstrap: ${result}`);
+  }finally{await pool.end();}
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
+  main().catch(()=>{console.error('Hosted initial Operator bootstrap failed closed.');process.exitCode=1;});
