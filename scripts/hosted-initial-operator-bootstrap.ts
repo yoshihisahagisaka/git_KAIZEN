@@ -24,8 +24,9 @@ const approvalSchema=z.object({
 const proofSchema=z.object({
   issuer:z.literal(googleIssuer),
   subject:z.string().min(1).max(1000),
+  verifiedEmail:z.email(),
   verifiedAt:z.iso.datetime(),
-}).passthrough();
+}).strict();
 
 export type HostedInitialOperatorApproval=z.infer<typeof approvalSchema>;
 export type HostedIdentityProof=z.infer<typeof proofSchema>;
@@ -42,6 +43,8 @@ export function validateHostedInitialOperatorInputs(
   if(age<0||age>10*60*1000)throw new Error('Fresh verified Google identity proof required');
   if(proof.issuer!==approval.issuer||proof.subject!==approval.subject)
     throw new Error('Verified Google identity does not match the approved issuer/subject');
+  if(proof.verifiedEmail.toLowerCase()!==approval.operatorEmail.toLowerCase())
+    throw new Error('Verified Google email does not match the approved Operator email');
   return {approval:{...approval,roles:[...approval.roles].sort() as HostedInitialOperatorApproval['roles']},proof};
 }
 
@@ -69,16 +72,20 @@ async function registrationState(client:PoolClient,approval:HostedInitialOperato
   const roles=await client.query<{role:string}>(`select role from factact.operator_roles
     where tenant_id=$1 and operator_id=$2 order by role`,[approval.tenantId,approval.operatorId]);
   const identity=await client.query(`select issuer,subject,tenant_id,operator_id,status,is_login_default
-    from factact_private.operator_identities where issuer=$1 and subject=$2`,
-    [approval.issuer,approval.subject]);
-  const audit=await client.query(`select id from factact.audit_events where tenant_id=$1 and
-    event_type='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED' and metadata_json->>'approvalId'=$2`,
+    from factact_private.operator_identities
+    where (issuer=$1 and subject=$2) or (tenant_id=$3 and operator_id=$4)`,
+    [approval.issuer,approval.subject,approval.tenantId,approval.operatorId]);
+  const audit=await client.query(`select id,tenant_id,aggregate_type,aggregate_id,event_type,
+      actor_operator_id,metadata_json
+    from factact.audit_events where tenant_id=$1 and
+      (event_type='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED' or metadata_json->>'approvalId'=$2)`,
     [approval.tenantId,approval.approvalId]);
   return {tenant,operator,roles,identity,audit};
 }
 
 function exactExisting(state:Awaited<ReturnType<typeof registrationState>>,a:HostedInitialOperatorApproval){
-  const t=state.tenant.rows[0],o=state.operator.rows[0],i=state.identity.rows[0];
+  const t=state.tenant.rows[0],o=state.operator.rows[0],i=state.identity.rows[0],audit=state.audit.rows[0];
+  const metadata=audit?.metadata_json;
   return state.tenant.rowCount===1&&t.name===a.tenantName&&t.status==='ACTIVE'&&
     state.operator.rowCount===1&&o.tenant_id===a.tenantId&&o.email===a.operatorEmail&&
     o.display_name===a.operatorDisplayName&&o.status==='ACTIVE'&&o.read_authority_mode==='SCOPED'&&
@@ -86,7 +93,36 @@ function exactExisting(state:Awaited<ReturnType<typeof registrationState>>,a:Hos
     JSON.stringify(state.roles.rows.map(row=>row.role))===JSON.stringify(a.roles)&&
     state.identity.rowCount===1&&i.issuer===a.issuer&&i.subject===a.subject&&
     i.tenant_id===a.tenantId&&i.operator_id===a.operatorId&&i.status==='ACTIVE'&&
-    i.is_login_default===true&&state.audit.rowCount===1;
+    i.is_login_default===true&&state.audit.rowCount===1&&audit.tenant_id===a.tenantId&&
+    audit.aggregate_type==='OPERATOR'&&audit.aggregate_id===a.operatorId&&
+    audit.event_type==='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED'&&audit.actor_operator_id===a.operatorId&&
+    metadata?.approvalId===a.approvalId&&metadata?.source==='verified-google-oidc'&&
+    metadata?.readAuthorityMode==='SCOPED'&&
+    JSON.stringify(metadata?.roles)===JSON.stringify(a.roles);
+}
+
+export async function verifyHostedBootstrapTarget(pool:Pool,env:NodeJS.ProcessEnv){
+  const expected={project:'pj-factact',projectNumber:'778611433109',
+    instance:'factact-staging-pg17',connection:'pj-factact:asia-northeast1:factact-staging-pg17',
+    database:'factact_staging'};
+  if(env.HOSTED_GCP_PROJECT_ID!==expected.project||env.HOSTED_GCP_PROJECT_NUMBER!==expected.projectNumber||
+    env.HOSTED_CLOUD_SQL_INSTANCE!==expected.instance||
+    env.HOSTED_INSTANCE_CONNECTION_NAME!==expected.connection||
+    env.HOSTED_DATABASE_NAME!==expected.database)
+    throw new Error('Hosted target approval record does not match the fixed GCP target');
+  const contract=await pool.query(`select current_database() database,current_user principal,
+      current_setting('server_version_num')::integer server_version_num,
+      (select count(*)::integer from supabase_migrations.schema_migrations) migrations,
+      (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace
+        where n.nspname='factact' and c.relkind='r' and c.relrowsecurity and c.relforcerowsecurity) force_rls,
+      (select rolsuper from pg_roles where rolname=current_user) rolsuper,
+      (select rolcreaterole from pg_roles where rolname=current_user) rolcreaterole,
+      (select rolbypassrls from pg_roles where rolname=current_user) rolbypassrls`);
+  const row=contract.rows[0];
+  if(row?.database!==expected.database||row?.principal!=='factact_migrator'||
+    row?.server_version_num<170000||row?.server_version_num>=180000||row?.migrations!==73||
+    row?.force_rls!==57||row?.rolsuper!==false||row?.rolcreaterole!==true||row?.rolbypassrls!==false)
+    throw new Error('Hosted database contract mismatch');
 }
 
 export async function bootstrapHostedInitialOperator(
@@ -152,8 +188,7 @@ async function main(){
   if(!databaseUrl||!approvalFile||!proofFile)throw new Error('Required bootstrap inputs are missing');
   const pool=new Pool({connectionString:databaseUrl,max:1});
   try{
-    const database=await pool.query<{current_database:string}>('select current_database()');
-    if(database.rows[0]?.current_database!=='factact_staging')throw new Error('Unexpected target database');
+    await verifyHostedBootstrapTarget(pool,process.env);
     const result=await bootstrapHostedInitialOperator(pool,
       JSON.parse(await readFile(approvalFile,'utf8')),JSON.parse(await readFile(proofFile,'utf8')));
     console.log(`Hosted initial Operator bootstrap: ${result}`);

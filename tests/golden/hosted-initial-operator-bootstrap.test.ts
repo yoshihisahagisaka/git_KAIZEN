@@ -10,7 +10,8 @@ const approval={
   operatorDisplayName:'Synthetic Hosted Operator',roles:['OPERATOR'] as const,
   readAuthorityMode:'SCOPED' as const,issuer:'https://accounts.google.com',subject:'synthetic-hosted-subject',
 };
-const proof={issuer:approval.issuer,subject:approval.subject,verifiedAt:new Date(now).toISOString()};
+const proof={issuer:approval.issuer,subject:approval.subject,verifiedEmail:approval.operatorEmail,
+  verifiedAt:new Date(now).toISOString()};
 let db:Awaited<ReturnType<typeof testDatabase>>;
 const run=(a:unknown=approval,p:unknown=proof,injectFailure=false)=>
   bootstrapHostedInitialOperator(db.migrator,a,p,{now,injectFailure});
@@ -48,7 +49,30 @@ describe('Hosted initial Operator bootstrap',()=>{
   it('rejects changed approval, stale proof and a non-Migration Principal',async()=>{
     await expect(run({...approval,roles:['ADMIN']})).rejects.toThrow('partial or different');
     await expect(run(approval,{...proof,verifiedAt:new Date(now-700_000).toISOString()})).rejects.toThrow('Fresh');
+    await expect(run(approval,{...proof,verifiedEmail:'different@example.invalid'})).rejects.toThrow('email');
+    await expect(run(approval,{issuer:proof.issuer,subject:proof.subject,
+      verifiedAt:proof.verifiedAt})).rejects.toThrow();
     await expect(bootstrapHostedInitialOperator(db.runtime,approval,proof,{now})).rejects.toThrow('Migration Principal');
+  });
+  it('rejects changed Audit content and an additional identity instead of accepting a partial no-op',async()=>{
+    await db.admin.query(`update factact.audit_events set metadata_json=metadata_json||'{"roles":["ADMIN"]}'::jsonb
+      where event_type='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED'`);
+    await expect(run()).rejects.toThrow('partial or different');
+    await db.admin.query(`update factact.audit_events set metadata_json=metadata_json||'{"roles":["OPERATOR"]}'::jsonb
+      where event_type='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED'`);
+    const extraTenant='c0000000-0000-4000-8000-000000000001';
+    const extraOperator='c0000000-0000-4000-8000-000000000002';
+    await db.admin.query(`insert into factact.tenants(id,name,status) values($1,'Synthetic extra','ACTIVE')`,
+      [extraTenant]);
+    await db.admin.query(`insert into factact.operators
+      (id,tenant_id,email,display_name,status,read_authority_mode,request_portal_only)
+      values($1,$2,'extra@example.invalid','Synthetic extra','ACTIVE','SCOPED',false)`,
+      [extraOperator,extraTenant]);
+    await db.admin.query(`insert into factact_private.operator_identities
+      (issuer,subject,tenant_id,operator_id,status,is_login_default)
+      values($1,$2,$3,$4,'ACTIVE',false)`,
+      [approval.issuer,approval.subject,extraTenant,extraOperator]);
+    await expect(run()).rejects.toThrow('partial or different');
   });
   it('rolls back Tenant, Operator, Identity, Audit and temporary policies on failure',async()=>{
     const another={...approval,approvalId:'PO-D3J-ROLLBACK',tenantId:'b0000000-0000-4000-8000-000000000001',
