@@ -538,7 +538,8 @@ if PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v O
   >"$RUN_ID-prefix-minter.log" 2>&1; then
   echo 'pre-migration OIDC session creation unexpectedly succeeded' >&2; exit 1
 fi
-grep -E 'permission denied|42501' "$RUN_ID-prefix-minter.log" >/dev/null
+grep -E 'permission denied|42501|active verified login membership required' \
+  "$RUN_ID-prefix-minter.log" >/dev/null
 
 # The fixed runner must recognize only the exact BASELINE_73 state.
 runner >"$RUN_ID-preflight-baseline73.json"
