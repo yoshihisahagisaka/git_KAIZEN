@@ -543,7 +543,8 @@ grep -E 'permission denied|42501|active verified login membership required' \
 
 # The fixed runner must recognize only the exact BASELINE_73 state.
 runner >"$RUN_ID-preflight-baseline73.json"
-grep -F '"state":"BASELINE_73"' "$RUN_ID-preflight-baseline73.json" >/dev/null
+grep -F '"beforeState":"BASELINE_73"' "$RUN_ID-preflight-baseline73.json" >/dev/null
+grep -F '"afterState":"BASELINE_73"' "$RUN_ID-preflight-baseline73.json" >/dev/null
 
 # Exercise migration 74 failure through the real Supabase CLI. Inject the
 # failure inside its transaction, then prove both the migration ledger and all
@@ -567,7 +568,8 @@ test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
   -U postgres -d factact_staging -c "select count(*) from pg_policies where policyname='identity_executor_active'")" = '0'
 runner >"$RUN_ID-preflight-after-rollback.json"
-grep -F '"state":"BASELINE_73"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
+grep -F '"beforeState":"BASELINE_73"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
+grep -F '"afterState":"BASELINE_73"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
 
 # Apply only migration 74 with the approved runner, then prove existing rows
 # and Audit are unchanged and the complete Runtime/OIDC session chain works.
