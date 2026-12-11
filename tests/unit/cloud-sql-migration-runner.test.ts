@@ -3,14 +3,15 @@ import {resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn} from 'node:child_process';
 import {afterEach,describe,expect,it} from 'vitest';
-import {loadRunnerConfig,monitorProxy,readAclLedger,verifyMigrationManifest} from '../../scripts/cloud-sql-migration-runner.js';
+import {loadRunnerConfig,monitorProxy,readAclLedger,readDatabaseState,
+  verifyMigrationManifest} from '../../scripts/cloud-sql-migration-runner.js';
 
 const base={
   MIGRATION_DATABASE_URL:'postgresql://factact_migrator@127.0.0.1:5432/factact_staging',
   MIGRATION_DATABASE_PASSWORD:'synthetic-secret',MIGRATION_TARGET_PROJECT:'pj-factact',
   MIGRATION_TARGET_INSTANCE:'factact-staging-pg17',INSTANCE_CONNECTION_NAME:'isolated',
-  MIGRATION_APPLICATION_COMMIT:'d2ef290a4a186423fba85d5b7e06e7ff2ecec273',
-  MIGRATION_APPLICATION_TREE:'b65b236389959524e92b3b6b46aa27f10f7ac19e',
+  MIGRATION_APPLICATION_COMMIT:'464ace519be02931e86ed66ebc10399a213870b6',
+  MIGRATION_APPLICATION_TREE:'0e7af2036cee33e6589cf75754fe554ff135952a',
   MIGRATION_ENVIRONMENT:'isolated',
 };
 const hosted={...base,MIGRATION_ENVIRONMENT:'hosted',
@@ -86,7 +87,7 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     const migrations=resolve('supabase/migrations');
     const manifest=resolve(root,'manifest.json');
     const canonical=await readFile(resolve('scripts/cloud-sql-migration-manifest.json'),'utf8');
-    await writeFile(manifest,canonical.replace('d2ef290a','d2ef290b'));
+    await writeFile(manifest,canonical.replace('464ace5','464ace6'));
     await expect(verifyMigrationManifest(manifest,migrations))
       .rejects.toThrow('MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH');
   });
@@ -96,11 +97,43 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     const ledger=await readAclLedger(canonical);
     expect(ledger.executorFunctions).toHaveLength(49);
     expect(ledger.runtimeRpcSignatures).toHaveLength(27);
+    expect(ledger.identityExecutor.functions).toHaveLength(10);
+    expect(ledger.identityExecutor.runtimeExecute).toHaveLength(9);
+    expect(ledger.identityExecutor.oidcExecute).toEqual([
+      'factact_private.create_verified_session(text,uuid,uuid,text,text,text)',
+    ]);
+    expect(ledger.identityExecutor.policies).toHaveLength(2);
     const root=await mkdtemp(resolve(tmpdir(),'factact-acl-ledger-'));directories.push(root);
     const changed=resolve(root,'ledger.json');
     await writeFile(changed,(await readFile(canonical,'utf8')).replace(
       'factact.affiliated_person_confirm_session','factact.changed_confirm_session'));
     await expect(readAclLedger(changed)).rejects.toThrow('MIGRATION_GATE_ACL_LEDGER_HASH_MISMATCH');
+  });
+
+  it('accepts only EMPTY, the exact 73 baseline, or the exact 74 installation',async()=>{
+    const versions=Array.from({length:74},(_,index)=>String(index+1).padStart(14,'0'));
+    const database=(history:string[],residue={role_present:false,policy_present:false,owned_present:false})=>{
+      return {query:async(sql:string)=>{
+        if(sql.includes('to_regclass'))return {rows:[{present:history.length>0}]};
+        if(sql.includes('schema_migrations order'))return {rows:history.map(version=>({version}))};
+        if(sql.includes('from pg_namespace'))return {rows:[]};
+        if(sql.includes('from pg_roles where'))return {rows:[]};
+        if(sql.includes('select count(*)::integer count'))return {rows:[{count:0}]};
+        return {rows:[residue]};
+      }};
+    };
+    await expect(readDatabaseState(database([]) as never,versions))
+      .resolves.toMatchObject({state:'EMPTY'});
+    await expect(readDatabaseState(database(versions.slice(0,73)) as never,versions))
+      .resolves.toMatchObject({state:'BASELINE_73'});
+    await expect(readDatabaseState(database(versions) as never,versions))
+      .resolves.toMatchObject({state:'INSTALLED_74'});
+    await expect(readDatabaseState(database(versions.slice(0,73),{role_present:true,
+      policy_present:false,owned_present:false}) as never,versions))
+      .rejects.toThrow('MIGRATION_GATE_IDENTITY_EXECUTOR_PARTIAL_STATE');
+    const swapped=versions.slice(0,73);swapped[72]='99999999999999';
+    await expect(readDatabaseState(database(swapped) as never,versions))
+      .rejects.toThrow('MIGRATION_GATE_HISTORY_MISMATCH');
   });
 
   it('aborts on an unexpected hosted proxy exit and permits intentional cleanup after monitoring stops',async()=>{

@@ -30,8 +30,8 @@ runner() {
     -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
     -e SUPABASE_BIN=/usr/local/bin/supabase \
     -e MIGRATION_APPLY_APPROVED="${MIGRATION_APPLY_APPROVED:-false}" \
     -e MIGRATION_APPROVAL_ID="${MIGRATION_APPROVAL_ID:-}" \
@@ -50,8 +50,8 @@ runner_with_assets() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
     -e SUPABASE_BIN=/usr/local/bin/supabase "$IMAGE"
 }
 
@@ -65,8 +65,8 @@ runner_with_cli() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
     -e MIGRATION_APPLY_APPROVED=true -e MIGRATION_APPROVAL_ID="isolated-$RUN_ID-cli" \
     -e MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED "$IMAGE"
 }
@@ -198,8 +198,8 @@ docker run --rm --network none --entrypoint node \
   -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
   -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
   -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-  -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-  -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
   "$IMAGE" --input-type=module -e '
     import("/app/runner.mjs").then(async m=>{
       const c=m.loadRunnerConfig();
@@ -207,8 +207,9 @@ docker run --rm --network none --entrypoint node \
       const manifest=await m.verifyMigrationManifest(c.manifestPath,c.migrationsPath);
       const acl=await m.readAclLedger(c.aclLedgerPath);
       if(c.mode!=="preflight"||c.supabaseBin!=="/usr/local/bin/supabase"||c.cliTimeoutMs!==900000||
-        manifest.manifest.migrations.length!==73||acl.executorFunctions.length!==49||
-        acl.runtimeRpcSignatures.length!==27)throw Error("HOSTED_IMAGE_CONTRACT_MISMATCH");
+        manifest.manifest.migrations.length!==74||acl.executorFunctions.length!==49||
+        acl.runtimeRpcSignatures.length!==27||acl.identityExecutor.functions.length!==10)
+        throw Error("HOSTED_IMAGE_CONTRACT_MISMATCH");
       console.log("HOSTED_IMAGE_CONTRACT_PASS");
     }).catch(e=>{console.error(e.message);process.exit(1)});' | grep HOSTED_IMAGE_CONTRACT_PASS >/dev/null
 
@@ -219,8 +220,8 @@ hosted_override() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
     -e SUPABASE_BIN=/usr/local/bin/supabase "$IMAGE"
 }
 expect_failure MIGRATION_GATE_HOSTED_PATH_OVERRIDE hosted_override
@@ -232,8 +233,8 @@ hosted_unapproved_apply() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-    -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e "$IMAGE"
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a "$IMAGE"
 }
 expect_failure MIGRATION_GATE_APPLY_NOT_APPROVED hosted_unapproved_apply
 echo 'HOSTED_IMAGE_GATE_PASS'
@@ -412,8 +413,8 @@ if docker run --rm --network "container:$POSTGRES" \
   -e MIGRATION_DATABASE_PASSWORD \
   -e MIGRATION_TARGET_PROJECT=pj-factact -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
   -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-  -e MIGRATION_APPLICATION_COMMIT=d2ef290a4a186423fba85d5b7e06e7ff2ecec273 \
-  -e MIGRATION_APPLICATION_TREE=b65b236389959524e92b3b6b46aa27f10f7ac19e \
+    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
+    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
   "$IMAGE" >"$RUN_ID-target.log" 2>&1; then
   echo 'wrong target was accepted' >&2; exit 1
 fi

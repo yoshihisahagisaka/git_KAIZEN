@@ -421,5 +421,62 @@
     "factact.registry_propose_display_name(uuid,uuid,uuid,uuid,uuid,uuid,text,text,bigint)",
     "factact.registry_return_display_name(uuid,uuid,uuid,text)",
     "factact.registry_verify_display_name(uuid,uuid,uuid,text)"
-  ]
+  ],
+  "identityExecutor": {
+    "role": "factact_identity_executor",
+    "functions": [
+      "factact_private.begin_login(text,text,text,text)",
+      "factact_private.consume_login(text)",
+      "factact_private.resolve_identity(text,text)",
+      "factact_private.resolve_identity_contexts(text,text)",
+      "factact_private.create_session(text,uuid,uuid,text)",
+      "factact_private.create_verified_session(text,uuid,uuid,text,text,text)",
+      "factact_private.read_session(text)",
+      "factact_private.list_session_contexts(text)",
+      "factact_private.switch_session_context(text,text,uuid,text)",
+      "factact_private.revoke_session(text)"
+    ],
+    "runtimeExecute": [
+      "factact_private.begin_login(text,text,text,text)",
+      "factact_private.consume_login(text)",
+      "factact_private.resolve_identity(text,text)",
+      "factact_private.resolve_identity_contexts(text,text)",
+      "factact_private.create_session(text,uuid,uuid,text)",
+      "factact_private.read_session(text)",
+      "factact_private.list_session_contexts(text)",
+      "factact_private.switch_session_context(text,text,uuid,text)",
+      "factact_private.revoke_session(text)"
+    ],
+    "oidcExecute": [
+      "factact_private.create_verified_session(text,uuid,uuid,text,text,text)"
+    ],
+    "policies": [
+      "factact.operators.identity_executor_active",
+      "factact.tenants.identity_executor_active"
+    ],
+    "tablePrivileges": [
+      "factact_private.login_transactions:DELETE",
+      "factact_private.login_transactions:INSERT",
+      "factact_private.login_transactions:SELECT",
+      "factact_private.sessions:DELETE",
+      "factact_private.sessions:INSERT",
+      "factact_private.sessions:SELECT"
+    ],
+    "columnPrivileges": [
+      "factact.operators.display_name:SELECT",
+      "factact.operators.id:SELECT",
+      "factact.operators.status:SELECT",
+      "factact.operators.tenant_id:SELECT",
+      "factact.tenants.id:SELECT",
+      "factact.tenants.name:SELECT",
+      "factact.tenants.status:SELECT",
+      "factact_private.operator_identities.is_login_default:SELECT",
+      "factact_private.operator_identities.issuer:SELECT",
+      "factact_private.operator_identities.operator_id:SELECT",
+      "factact_private.operator_identities.status:SELECT",
+      "factact_private.operator_identities.subject:SELECT",
+      "factact_private.operator_identities.tenant_id:SELECT",
+      "factact_private.sessions.token_hash:UPDATE"
+    ]
+  }
 }
