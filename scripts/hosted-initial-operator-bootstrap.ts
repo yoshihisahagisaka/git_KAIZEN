@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { connect } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { Pool, type PoolClient } from 'pg';
 import { z } from 'zod';
@@ -34,6 +36,26 @@ export type HostedInitialOperatorResult='CREATED'|'EXISTS';
 
 const policyName='hosted_initial_operator_bootstrap';
 const policyTables=['tenants','operators','operator_roles','audit_events'] as const;
+
+async function waitForHostedProxy(port:number,proxy:ReturnType<typeof spawn>){
+  let proxyError:Error|undefined;
+  const onError=(error:Error)=>{proxyError=error;};
+  proxy.once('error',onError);
+  try{
+    for(let attempt=0;attempt<60;attempt++){
+      if(proxyError)throw new Error('Hosted bootstrap Cloud SQL Proxy failed to start');
+      if(proxy.exitCode!==null)throw new Error('Hosted bootstrap Cloud SQL Proxy exited');
+      if(await new Promise<boolean>(resolve=>{
+        const socket=connect({host:'127.0.0.1',port},()=>{socket.destroy();resolve(true);});
+        socket.once('error',()=>resolve(false));
+      }))return;
+      await new Promise(resolve=>setTimeout(resolve,1000));
+    }
+    throw new Error('Hosted bootstrap Cloud SQL Proxy unavailable');
+  }finally{
+    proxy.removeListener('error',onError);
+  }
+}
 
 export function validateHostedInitialOperatorInputs(
   approvalInput:unknown,proofInput:unknown,now=Date.now(),
@@ -192,16 +214,29 @@ async function main(){
   if(parsedDatabaseUrl.protocol!=='postgresql:'||parsedDatabaseUrl.password||
     parsedDatabaseUrl.search||parsedDatabaseUrl.hash)
     throw new Error('Hosted bootstrap database URL must not contain credentials or options');
+  const instanceConnectionName=process.env.HOSTED_INSTANCE_CONNECTION_NAME;
+  if(!instanceConnectionName)throw new Error('Hosted Cloud SQL instance connection name is missing');
+  const proxy=spawn('/cloud-sql-proxy',['--address','127.0.0.1','--port',parsedDatabaseUrl.port,
+    '--private-ip',instanceConnectionName],{stdio:['ignore','inherit','inherit']});
   const pool=new Pool({host:parsedDatabaseUrl.hostname,port:Number(parsedDatabaseUrl.port),
     user:decodeURIComponent(parsedDatabaseUrl.username),
     database:decodeURIComponent(parsedDatabaseUrl.pathname.slice(1)),password:databasePassword,
     ssl:false,max:1,application_name:'factact_hosted_initial_operator_bootstrap'});
   try{
+    await waitForHostedProxy(Number(parsedDatabaseUrl.port),proxy);
     await verifyHostedBootstrapTarget(pool,process.env);
     const result=await bootstrapHostedInitialOperator(pool,
       JSON.parse(await readFile(approvalFile,'utf8')),JSON.parse(await readFile(proofFile,'utf8')));
     console.log(`Hosted initial Operator bootstrap: ${result}`);
-  }finally{await pool.end();}
+  }finally{
+    await pool.end();
+    if(proxy.exitCode===null){
+      proxy.kill('SIGTERM');
+      await Promise.race([new Promise(resolve=>proxy.once('exit',resolve)),
+        new Promise(resolve=>setTimeout(resolve,5000))]);
+      if(proxy.exitCode===null)proxy.kill('SIGKILL');
+    }
+  }
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
