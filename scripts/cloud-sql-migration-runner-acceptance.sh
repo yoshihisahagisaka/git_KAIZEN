@@ -94,10 +94,14 @@ POSTGRES_PASSWORD="$PASSWORD" docker run -d --name "$POSTGRES" --network "$NETWO
   "$POSTGRES_IMAGE" -c password_encryption=scram-sha-256 >/dev/null
 
 for _ in $(seq 1 60); do
-  if PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
-    pg_isready -U postgres -d postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$POSTGRES" sh -c 'test "$(cat /proc/1/comm)" = postgres' >/dev/null 2>&1 && \
+    PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
+      pg_isready -U postgres -d postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
+docker exec "$POSTGRES" sh -c 'test "$(cat /proc/1/comm)" = postgres'
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
+  pg_isready -U postgres -d postgres >/dev/null
 MIGRATOR_PASSWORD="$PASSWORD" PGPASSWORD="$PASSWORD" docker exec -i \
   -e PGPASSWORD -e MIGRATOR_PASSWORD "$POSTGRES" \
   psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL' >/dev/null
