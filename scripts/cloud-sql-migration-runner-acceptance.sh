@@ -448,4 +448,159 @@ D3D_CREDENTIAL_SCAN_PASSWORD="$PASSWORD" docker run --rm --network none \
     }
     console.log("CREDENTIAL_SCAN_PASS");' | grep -Fx CREDENTIAL_SCAN_PASS >/dev/null
 
+# Recreate PostgreSQL so cluster-global roles cannot leak from the empty 0->74
+# path into the hosted-like 73->74 forward-migration acceptance path.
+docker rm -f "$POSTGRES" >/dev/null
+POSTGRES_PASSWORD="$PASSWORD" docker run -d --name "$POSTGRES" --network "$NETWORK" \
+  -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
+  -e POSTGRES_INITDB_ARGS="--auth-host=scram-sha-256" \
+  "$POSTGRES_IMAGE" -c password_encryption=scram-sha-256 >/dev/null
+for _ in $(seq 1 60); do
+  if docker exec "$POSTGRES" sh -c 'test "$(cat /proc/1/comm)" = postgres' >/dev/null 2>&1 && \
+    PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
+      pg_isready -U postgres -d postgres >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$POSTGRES" sh -c 'test "$(cat /proc/1/comm)" = postgres'
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" \
+  pg_isready -U postgres -d postgres >/dev/null
+MIGRATOR_PASSWORD="$PASSWORD" PGPASSWORD="$PASSWORD" docker exec -i \
+  -e PGPASSWORD -e MIGRATOR_PASSWORD "$POSTGRES" \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL' >/dev/null
+\getenv password MIGRATOR_PASSWORD
+create role factact_migrator login createrole noinherit nobypassrls nocreatedb noreplication password :'password';
+create database factact_staging owner factact_migrator;
+SQL
+
+# Establish the exact old 73-migration state with the same fixed Supabase CLI.
+cp -R "$ROOT/supabase" "$TMP_DIR/baseline-supabase"
+rm "$TMP_DIR/baseline-supabase/migrations/20261211000100_identity_session_executor_finalization.sql"
+chmod -R a+rX "$TMP_DIR/baseline-supabase"
+PGPASSWORD="$PASSWORD" docker run --rm --network "container:$POSTGRES" \
+  --entrypoint /usr/local/bin/supabase -e HOME=/tmp/supabase-home -e NO_COLOR=1 \
+  -e PGSSLMODE=disable -e PGPASSWORD \
+  -v "$TMP_DIR/baseline-supabase:/tmp/baseline/supabase:ro" \
+  "$IMAGE" db push --remote=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+  --include-all --skip-vault --yes --workdir /tmp/baseline >"$RUN_ID-baseline73-cli.log" 2>&1
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c 'select count(*) from supabase_migrations.schema_migrations')" = '73'
+
+# Reproduce the approved Hosted initial registration without weakening FORCE
+# RLS. The temporary policies are transaction-scoped operational assets and
+# are removed before commit, matching the production bootstrap implementation.
+PGPASSWORD="$PASSWORD" docker exec -i -e PGPASSWORD "$POSTGRES" \
+  psql -X -v ON_ERROR_STOP=1 -U factact_migrator -d factact_staging <<'SQL' >/dev/null
+begin;
+select set_config('factact.tenant_id','a1000000-0000-4000-8000-000000000001',true);
+create policy hosted_initial_operator_bootstrap on factact.tenants to factact_migrator
+  using(id=factact.current_tenant_id()) with check(id=factact.current_tenant_id());
+create policy hosted_initial_operator_bootstrap on factact.operators to factact_migrator
+  using(tenant_id=factact.current_tenant_id()) with check(tenant_id=factact.current_tenant_id());
+create policy hosted_initial_operator_bootstrap on factact.operator_roles to factact_migrator
+  using(tenant_id=factact.current_tenant_id()) with check(tenant_id=factact.current_tenant_id());
+create policy hosted_initial_operator_bootstrap on factact.audit_events to factact_migrator
+  using(tenant_id=factact.current_tenant_id()) with check(tenant_id=factact.current_tenant_id());
+insert into factact.tenants(id,name,status)
+  values('a1000000-0000-4000-8000-000000000001','Synthetic D3-J1-R4','ACTIVE');
+insert into factact.operators
+  (id,tenant_id,email,display_name,status,read_authority_mode,request_portal_only)
+  values('a1000000-0000-4000-8000-000000000002','a1000000-0000-4000-8000-000000000001',
+    'r4@example.invalid','Synthetic D3-J1-R4','ACTIVE','SCOPED',false);
+insert into factact.operator_roles(tenant_id,operator_id,role)
+  values('a1000000-0000-4000-8000-000000000001','a1000000-0000-4000-8000-000000000002','OPERATOR');
+insert into factact_private.operator_identities
+  (issuer,subject,tenant_id,operator_id,status,is_login_default)
+  values('https://accounts.google.com','synthetic-r4-subject',
+    'a1000000-0000-4000-8000-000000000001','a1000000-0000-4000-8000-000000000002','ACTIVE',true);
+insert into factact.audit_events
+  (id,tenant_id,aggregate_type,aggregate_id,event_type,actor_operator_id,metadata_json)
+  values('a1000000-0000-4000-8000-000000000003','a1000000-0000-4000-8000-000000000001',
+    'OPERATOR','a1000000-0000-4000-8000-000000000002','HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED',
+    'a1000000-0000-4000-8000-000000000002',
+    '{"approvalId":"PO-D3J-R4-ACCEPTANCE","source":"verified-google-oidc","roles":["OPERATOR"],"readAuthorityMode":"SCOPED"}');
+drop policy hosted_initial_operator_bootstrap on factact.tenants;
+drop policy hosted_initial_operator_bootstrap on factact.operators;
+drop policy hosted_initial_operator_bootstrap on factact.operator_roles;
+drop policy hosted_initial_operator_bootstrap on factact.audit_events;
+commit;
+SQL
+
+# Before migration 74, the active identity exists administratively but is
+# invisible to Runtime under FORCE RLS and the OIDC minter cannot create a
+# verified session.
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c "select count(*) from factact_private.operator_identities where subject='synthetic-r4-subject'")" = '1'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.resolve_identity('https://accounts.google.com','synthetic-r4-subject')")" = '0'
+if PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
+  -U factact_oidc_session_minter -d factact_staging \
+  -c "select factact_private.create_verified_session(repeat('a',64),'a1000000-0000-4000-8000-000000000001','a1000000-0000-4000-8000-000000000002','csrf','https://accounts.google.com','synthetic-r4-subject')" \
+  >"$RUN_ID-prefix-minter.log" 2>&1; then
+  echo 'pre-migration OIDC session creation unexpectedly succeeded' >&2; exit 1
+fi
+grep -E 'permission denied|42501' "$RUN_ID-prefix-minter.log" >/dev/null
+
+# The fixed runner must recognize only the exact BASELINE_73 state.
+runner >"$RUN_ID-preflight-baseline73.json"
+grep -F '"state":"BASELINE_73"' "$RUN_ID-preflight-baseline73.json" >/dev/null
+
+# Exercise migration 74 failure through the real Supabase CLI. Inject the
+# failure inside its transaction, then prove both the migration ledger and all
+# role/policy/function changes rolled back without repair or manual cleanup.
+cp -R "$ROOT/supabase" "$TMP_DIR/failing-supabase"
+sed -i '/^commit;$/i select 1/0; -- synthetic migration 74 rollback acceptance' \
+  "$TMP_DIR/failing-supabase/migrations/20261211000100_identity_session_executor_finalization.sql"
+chmod -R a+rX "$TMP_DIR/failing-supabase"
+if PGPASSWORD="$PASSWORD" docker run --rm --network "container:$POSTGRES" \
+  --entrypoint /usr/local/bin/supabase -e HOME=/tmp/supabase-home -e NO_COLOR=1 \
+  -e PGSSLMODE=disable -e PGPASSWORD \
+  -v "$TMP_DIR/failing-supabase:/tmp/failing/supabase:ro" \
+  "$IMAGE" db push --remote=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
+  --include-all --skip-vault --yes --workdir /tmp/failing >"$RUN_ID-migration74-failure.log" 2>&1; then
+  echo 'synthetically failing migration 74 unexpectedly succeeded' >&2; exit 1
+fi
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c 'select count(*) from supabase_migrations.schema_migrations')" = '73'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c "select to_regrole('factact_identity_executor') is null")" = 't'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c "select count(*) from pg_policies where policyname='identity_executor_active'")" = '0'
+runner >"$RUN_ID-preflight-after-rollback.json"
+grep -F '"state":"BASELINE_73"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
+
+# Apply only migration 74 with the approved runner, then prove existing rows
+# and Audit are unchanged and the complete Runtime/OIDC session chain works.
+MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
+MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline73" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
+  runner >"$RUN_ID-apply74.json"
+grep -F '"beforeState":"BASELINE_73"' "$RUN_ID-apply74.json" >/dev/null
+grep -F '"afterState":"INSTALLED_74"' "$RUN_ID-apply74.json" >/dev/null
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c "select count(*) from factact.tenants where id='a1000000-0000-4000-8000-000000000001' and status='ACTIVE'")" = '1'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U postgres -d factact_staging -c "select count(*) from factact.audit_events where id='a1000000-0000-4000-8000-000000000003' and event_type='HOSTED_INITIAL_OPERATOR_BOOTSTRAPPED'")" = '1'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.resolve_identity('https://accounts.google.com','synthetic-r4-subject')")" = '1'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.resolve_identity_contexts('https://accounts.google.com','synthetic-r4-subject')")" = '1'
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
+  -U factact_oidc_session_minter -d factact_staging \
+  -c "select factact_private.create_verified_session(repeat('b',64),'a1000000-0000-4000-8000-000000000001','a1000000-0000-4000-8000-000000000002','csrf','https://accounts.google.com','synthetic-r4-subject')" >/dev/null
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.read_session(repeat('b',64))")" = '1'
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.list_session_contexts(repeat('b',64))")" = '1'
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
+  -U factact_runtime -d factact_staging \
+  -c "select factact_private.revoke_session(repeat('b',64))" >/dev/null
+test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.read_session(repeat('b',64))")" = '0'
+
+MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
+MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline74-noop" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
+  runner >"$RUN_ID-baseline74-noop.json"
+grep -F '"beforeState":"INSTALLED_74"' "$RUN_ID-baseline74-noop.json" >/dev/null
+grep -F '"afterState":"INSTALLED_74"' "$RUN_ID-baseline74-noop.json" >/dev/null
+echo 'BASELINE_73_TO_INSTALLED_74_PASS'
+
 echo "D3D_ACCEPTANCE_PASS run_id=$RUN_ID"
