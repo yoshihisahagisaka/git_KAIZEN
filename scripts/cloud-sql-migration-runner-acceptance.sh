@@ -241,16 +241,16 @@ echo 'HOSTED_IMAGE_GATE_PASS'
 
 # A changed manifest is rejected even when the changed SQL hash is also updated.
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest.json"
-sed -i 's/d2ef290a/d2ef290b/' "$TMP_DIR/manifest.json"
+sed -i 's/464ace5/464ace6/' "$TMP_DIR/manifest.json"
 chmod 0444 "$TMP_DIR/manifest.json"
 expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
   "$TMP_DIR/manifest.json" "$ROOT/supabase/migrations"
 cp -R "$ROOT/supabase/migrations" "$TMP_DIR/migrations"
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest-with-sql.json"
 last_file="$(find "$TMP_DIR/migrations" -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n1)"
-old_hash="$(sha256sum "$TMP_DIR/migrations/$last_file" | cut -d' ' -f1)"
+old_hash="$(sed 's/$/\r/' "$TMP_DIR/migrations/$last_file" | sha256sum | cut -d' ' -f1)"
 printf '\n-- synthetic simultaneous change\n' >>"$TMP_DIR/migrations/$last_file"
-new_hash="$(sha256sum "$TMP_DIR/migrations/$last_file" | cut -d' ' -f1)"
+new_hash="$(sed 's/$/\r/' "$TMP_DIR/migrations/$last_file" | sha256sum | cut -d' ' -f1)"
 sed -i "s/$old_hash/$new_hash/" "$TMP_DIR/manifest-with-sql.json"
 chmod -R a+rX "$TMP_DIR/migrations"
 chmod 0444 "$TMP_DIR/manifest-with-sql.json"
