@@ -14,7 +14,7 @@ const EXPECTED={
   applicationTree:'0e7af2036cee33e6589cf75754fe554ff135952a',
   cliVersion:'3.5.0',migrationCount:74,baselineMigrationCount:73,forceRls:57,
   executorFunctions:49,runtimeRpcs:27,identityExecutorFunctions:10,
-  manifestSha256:'6366a7cf8caad34c1c19fb1f4e3109acbe103610ef0a192e36a003a0a735d5a7',
+  manifestSha256:'5b872afad083dfed8cb26b9f39dfa5a53c9055819cf718a565e3e9532ed81e70',
   aclLedgerSha256:'383edd7dae21a65293fc32fdff5c313a05ec410eeec5aeb8cace8e224ac00bf5',
 } as const;
 const RUNNER_ROOT=dirname(fileURLToPath(import.meta.url));
@@ -92,7 +92,8 @@ export async function verifyMigrationManifest(manifestPath:string,migrationsPath
   if(files.length!==EXPECTED.migrationCount||files.some((file,index)=>file!==manifest.migrations[index]?.file))
     throw Error('MIGRATION_GATE_MANIFEST_FILESET_MISMATCH');
   for(const entry of manifest.migrations){
-    if(!/^[a-f0-9]{64}$/u.test(entry.sha256)||digest(await readFile(resolve(migrationsPath,entry.file)))!==entry.sha256)
+    const canonicalSql=(await readFile(resolve(migrationsPath,entry.file),'utf8')).replace(/\r?\n/gu,'\r\n');
+    if(!/^[a-f0-9]{64}$/u.test(entry.sha256)||digest(canonicalSql)!==entry.sha256)
       throw Error(`MIGRATION_GATE_MANIFEST_HASH_MISMATCH:${entry.file}`);
   }
   return {manifest,manifestSha256:canonicalManifestSha,versions:files.map(file=>file.slice(0,14))};

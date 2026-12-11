@@ -75,6 +75,6 @@
     {"file":"20261130000100_support_intake_metadata.sql","sha256":"2967d842e83cfe66cdc85e662a0a9776e714a79e69494646df32a20899702d82"},
     {"file":"20261130000200_knowledge_response_candidates.sql","sha256":"aaa02a05e62ce21d4302fa70a6675d39754939968fd4d1c2c4751a1c079101c2"},
     {"file":"20261205000100_executor_function_acl_finalization.sql","sha256":"a21c026f0461fb29511c05f5bcc7df6dcbf6c043d8113389bb8d81843f30dc05"},
-    {"file":"20261211000100_identity_session_executor_finalization.sql","sha256":"c64e39ac720de24fa43e7d8b4583109e31b65dc664701446c20a889d352dd386"}
+    {"file":"20261211000100_identity_session_executor_finalization.sql","sha256":"5454e612b18d0dff3e844164bc388c7a68edccb4161c81a04bfc533b2d2ff91e"}
   ]
 }
