@@ -183,10 +183,19 @@ async function main(){
   if(process.env.HOSTED_INITIAL_OPERATOR_BOOTSTRAP_APPROVED!=='true')
     throw new Error('Explicit Hosted initial Operator bootstrap approval is required');
   const databaseUrl=process.env.MIGRATION_DATABASE_URL;
+  const databasePassword=process.env.MIGRATION_DATABASE_PASSWORD;
   const approvalFile=process.env.HOSTED_INITIAL_OPERATOR_APPROVAL_FILE;
   const proofFile=process.env.HOSTED_IDENTITY_PROOF_FILE;
-  if(!databaseUrl||!approvalFile||!proofFile)throw new Error('Required bootstrap inputs are missing');
-  const pool=new Pool({connectionString:databaseUrl,max:1});
+  if(!databaseUrl||!databasePassword||!approvalFile||!proofFile)
+    throw new Error('Required bootstrap inputs are missing');
+  const parsedDatabaseUrl=new URL(databaseUrl);
+  if(parsedDatabaseUrl.protocol!=='postgresql:'||parsedDatabaseUrl.password||
+    parsedDatabaseUrl.search||parsedDatabaseUrl.hash)
+    throw new Error('Hosted bootstrap database URL must not contain credentials or options');
+  const pool=new Pool({host:parsedDatabaseUrl.hostname,port:Number(parsedDatabaseUrl.port),
+    user:decodeURIComponent(parsedDatabaseUrl.username),
+    database:decodeURIComponent(parsedDatabaseUrl.pathname.slice(1)),password:databasePassword,
+    ssl:false,max:1,application_name:'factact_hosted_initial_operator_bootstrap'});
   try{
     await verifyHostedBootstrapTarget(pool,process.env);
     const result=await bootstrapHostedInitialOperator(pool,
