@@ -306,12 +306,13 @@ async function identityReadback(client:PoolClient,ledger:AclLedger){
     throw Error('MIGRATION_GATE_IDENTITY_POLICY_MISMATCH');
   const tablePrivileges=(await client.query(`select n.nspname||'.'||c.relname||':'||x.privilege_type key
     from pg_class c join pg_namespace n on n.oid=c.relnamespace
-    cross join lateral aclexplode(coalesce(c.relacl,'{}'::aclitem[])) x
-    where x.grantee=to_regrole($1) and n.nspname in('factact','factact_private') order by 1`,[role])).rows.map(x=>x.key);
+    cross join lateral aclexplode(c.relacl) x
+    where c.relacl is not null and x.grantee=to_regrole($1)
+      and n.nspname in('factact','factact_private') order by 1`,[role])).rows.map(x=>x.key);
   const columnPrivileges=(await client.query(`select n.nspname||'.'||c.relname||'.'||a.attname||':'||x.privilege_type key
     from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
-    cross join lateral aclexplode(coalesce(a.attacl,'{}'::aclitem[])) x
-    where x.grantee=to_regrole($1) and not a.attisdropped and a.attnum>0
+    cross join lateral aclexplode(a.attacl) x
+    where a.attacl is not null and x.grantee=to_regrole($1) and not a.attisdropped and a.attnum>0
       and n.nspname in('factact','factact_private') order by 1`,[role])).rows.map(x=>x.key);
   if(JSON.stringify(tablePrivileges)!==JSON.stringify([...ledger.identityExecutor.tablePrivileges].sort())||
     JSON.stringify(columnPrivileges)!==JSON.stringify([...ledger.identityExecutor.columnPrivileges].sort()))
