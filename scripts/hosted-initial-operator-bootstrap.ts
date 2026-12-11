@@ -142,7 +142,7 @@ export async function verifyHostedBootstrapTarget(pool:Pool,env:NodeJS.ProcessEn
       (select rolbypassrls from pg_roles where rolname=current_user) rolbypassrls`);
   const row=contract.rows[0];
   if(row?.database!==expected.database||row?.principal!=='factact_migrator'||
-    row?.server_version_num<170000||row?.server_version_num>=180000||row?.migrations!==73||
+    row?.server_version_num<170000||row?.server_version_num>=180000||row?.migrations!==74||
     row?.force_rls!==57||row?.rolsuper!==false||row?.rolcreaterole!==true||row?.rolbypassrls!==false)
     throw new Error('Hosted database contract mismatch');
 }
