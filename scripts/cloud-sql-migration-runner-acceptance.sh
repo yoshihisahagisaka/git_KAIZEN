@@ -30,8 +30,8 @@ runner() {
     -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 \
     -e SUPABASE_BIN=/usr/local/bin/supabase \
     -e MIGRATION_APPLY_APPROVED="${MIGRATION_APPLY_APPROVED:-false}" \
     -e MIGRATION_APPROVAL_ID="${MIGRATION_APPROVAL_ID:-}" \
@@ -50,8 +50,8 @@ runner_with_assets() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 \
     -e SUPABASE_BIN=/usr/local/bin/supabase "$IMAGE"
 }
 
@@ -65,8 +65,8 @@ runner_with_cli() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 \
     -e MIGRATION_APPLY_APPROVED=true -e MIGRATION_APPROVAL_ID="isolated-$RUN_ID-cli" \
     -e MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED "$IMAGE"
 }
@@ -202,8 +202,8 @@ docker run --rm --network none --entrypoint node \
   -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
   -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
   -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 \
   "$IMAGE" --input-type=module -e '
     import("/app/runner.mjs").then(async m=>{
       const c=m.loadRunnerConfig();
@@ -211,8 +211,9 @@ docker run --rm --network none --entrypoint node \
       const manifest=await m.verifyMigrationManifest(c.manifestPath,c.migrationsPath);
       const acl=await m.readAclLedger(c.aclLedgerPath);
       if(c.mode!=="preflight"||c.supabaseBin!=="/usr/local/bin/supabase"||c.cliTimeoutMs!==900000||
-        manifest.manifest.migrations.length!==74||acl.executorFunctions.length!==49||
-        acl.runtimeRpcSignatures.length!==27||acl.identityExecutor.functions.length!==10)
+        manifest.manifest.migrations.length!==75||acl.executorFunctions.length!==49||
+        acl.runtimeRpcSignatures.length!==27||acl.identityExecutor.functions.length!==10||
+        acl.grantExecutor.functions.length!==4)
         throw Error("HOSTED_IMAGE_CONTRACT_MISMATCH");
       console.log("HOSTED_IMAGE_CONTRACT_PASS");
     }).catch(e=>{console.error(e.message);process.exit(1)});' | grep HOSTED_IMAGE_CONTRACT_PASS >/dev/null
@@ -224,8 +225,8 @@ hosted_override() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 \
     -e SUPABASE_BIN=/usr/local/bin/supabase "$IMAGE"
 }
 expect_failure MIGRATION_GATE_HOSTED_PATH_OVERRIDE hosted_override
@@ -237,15 +238,15 @@ hosted_unapproved_apply() {
     -e MIGRATION_DATABASE_PASSWORD -e MIGRATION_TARGET_PROJECT=pj-factact \
     -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
     -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a "$IMAGE"
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 "$IMAGE"
 }
 expect_failure MIGRATION_GATE_APPLY_NOT_APPROVED hosted_unapproved_apply
 echo 'HOSTED_IMAGE_GATE_PASS'
 
 # A changed manifest is rejected even when the changed SQL hash is also updated.
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest.json"
-sed -i 's/464ace5/464ace6/' "$TMP_DIR/manifest.json"
+sed -i 's/8e29db3/8e29db4/' "$TMP_DIR/manifest.json"
 chmod 0444 "$TMP_DIR/manifest.json"
 expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
   "$TMP_DIR/manifest.json" "$ROOT/supabase/migrations"
@@ -417,8 +418,8 @@ if docker run --rm --network "container:$POSTGRES" \
   -e MIGRATION_DATABASE_PASSWORD \
   -e MIGRATION_TARGET_PROJECT=pj-factact -e MIGRATION_TARGET_INSTANCE=factact-staging-pg17 \
   -e INSTANCE_CONNECTION_NAME=pj-factact:asia-northeast1:factact-staging-pg17 \
-    -e MIGRATION_APPLICATION_COMMIT=464ace519be02931e86ed66ebc10399a213870b6 \
-    -e MIGRATION_APPLICATION_TREE=0e7af2036cee33e6589cf75754fe554ff135952a \
+    -e MIGRATION_APPLICATION_COMMIT=8e29db33130fe6d86c274535d4566161ced15a93 \
+    -e MIGRATION_APPLICATION_TREE=0f0c1f57e87b3e55d1842c2442373a764d7876d9 \
   "$IMAGE" >"$RUN_ID-target.log" 2>&1; then
   echo 'wrong target was accepted' >&2; exit 1
 fi
@@ -448,8 +449,8 @@ D3D_CREDENTIAL_SCAN_PASSWORD="$PASSWORD" docker run --rm --network none \
     }
     console.log("CREDENTIAL_SCAN_PASS");' | grep -Fx CREDENTIAL_SCAN_PASS >/dev/null
 
-# Recreate PostgreSQL so cluster-global roles cannot leak from the empty 0->74
-# path into the hosted-like 73->74 forward-migration acceptance path.
+# Recreate PostgreSQL so cluster-global roles cannot leak from the empty 0->75
+# path into the hosted-like 74->75 forward-migration acceptance path.
 docker rm -f "$POSTGRES" >/dev/null
 POSTGRES_PASSWORD="$PASSWORD" docker run -d --name "$POSTGRES" --network "$NETWORK" \
   -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
@@ -472,18 +473,18 @@ create role factact_migrator login createrole noinherit nobypassrls nocreatedb n
 create database factact_staging owner factact_migrator;
 SQL
 
-# Establish the exact old 73-migration state with the same fixed Supabase CLI.
+# Establish the exact accepted 74-migration state with the same fixed Supabase CLI.
 cp -R "$ROOT/supabase" "$TMP_DIR/baseline-supabase"
-rm "$TMP_DIR/baseline-supabase/migrations/20261211000100_identity_session_executor_finalization.sql"
+rm "$TMP_DIR/baseline-supabase/migrations/20261212000100_grant_executor_finalization.sql"
 chmod -R a+rX "$TMP_DIR/baseline-supabase"
 PGPASSWORD="$PASSWORD" docker run --rm --network "container:$POSTGRES" \
   --entrypoint /usr/local/bin/supabase -e HOME=/tmp/supabase-home -e NO_COLOR=1 \
   -e PGSSLMODE=disable -e PGPASSWORD \
   -v "$TMP_DIR/baseline-supabase:/tmp/baseline/supabase:ro" \
   "$IMAGE" db push --remote=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-  --include-all --skip-vault --yes --workdir /tmp/baseline >"$RUN_ID-baseline73-cli.log" 2>&1
+  --include-all --skip-vault --yes --workdir /tmp/baseline >"$RUN_ID-baseline74-cli.log" 2>&1
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
-  -U postgres -d factact_staging -c 'select count(*) from supabase_migrations.schema_migrations')" = '73'
+  -U postgres -d factact_staging -c 'select count(*) from supabase_migrations.schema_migrations')" = '74'
 
 # Reproduce the approved Hosted initial registration without weakening FORCE
 # RLS. The temporary policies are transaction-scoped operational assets and
@@ -525,59 +526,53 @@ drop policy hosted_initial_operator_bootstrap on factact.audit_events;
 commit;
 SQL
 
-# Before migration 74, the active identity exists administratively but is
-# invisible to Runtime under FORCE RLS and the OIDC minter cannot create a
-# verified session.
+# Migration 74 is already accepted in this baseline: identity resolution and
+# verified-session minting must work before the Grant-only forward migration.
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
   -U postgres -d factact_staging -c "select count(*) from factact_private.operator_identities where subject='synthetic-r4-subject'")" = '1'
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
-  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.resolve_identity('https://accounts.google.com','synthetic-r4-subject')")" = '0'
-if PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
+  -U factact_runtime -d factact_staging -c "select count(*) from factact_private.resolve_identity('https://accounts.google.com','synthetic-r4-subject')")" = '1'
+PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At -v ON_ERROR_STOP=1 \
   -U factact_oidc_session_minter -d factact_staging \
-  -c "select factact_private.create_verified_session(repeat('a',64),'a1000000-0000-4000-8000-000000000001','a1000000-0000-4000-8000-000000000002','csrf','https://accounts.google.com','synthetic-r4-subject')" \
-  >"$RUN_ID-prefix-minter.log" 2>&1; then
-  echo 'pre-migration OIDC session creation unexpectedly succeeded' >&2; exit 1
-fi
-grep -E 'permission denied|42501|active verified login membership required' \
-  "$RUN_ID-prefix-minter.log" >/dev/null
+  -c "select factact_private.create_verified_session(repeat('a',64),'a1000000-0000-4000-8000-000000000001','a1000000-0000-4000-8000-000000000002','csrf','https://accounts.google.com','synthetic-r4-subject')" >/dev/null
 
-# The fixed runner must recognize only the exact BASELINE_73 state.
-runner >"$RUN_ID-preflight-baseline73.json"
-grep -F '"beforeState":"BASELINE_73"' "$RUN_ID-preflight-baseline73.json" >/dev/null
-grep -F '"afterState":"BASELINE_73"' "$RUN_ID-preflight-baseline73.json" >/dev/null
+# The fixed runner must recognize only the exact BASELINE_74 state.
+runner >"$RUN_ID-preflight-baseline74.json"
+grep -F '"beforeState":"BASELINE_74"' "$RUN_ID-preflight-baseline74.json" >/dev/null
+grep -F '"afterState":"BASELINE_74"' "$RUN_ID-preflight-baseline74.json" >/dev/null
 
-# Exercise migration 74 failure through the real Supabase CLI. Inject the
+# Exercise migration 75 failure through the real Supabase CLI. Inject the
 # failure inside its transaction, then prove both the migration ledger and all
 # role/policy/function changes rolled back without repair or manual cleanup.
 cp -R "$ROOT/supabase" "$TMP_DIR/failing-supabase"
-sed -i '/^commit;$/i select 1/0; -- synthetic migration 74 rollback acceptance' \
-  "$TMP_DIR/failing-supabase/migrations/20261211000100_identity_session_executor_finalization.sql"
+sed -i '/^commit;$/i select 1/0; -- synthetic migration 75 rollback acceptance' \
+  "$TMP_DIR/failing-supabase/migrations/20261212000100_grant_executor_finalization.sql"
 chmod -R a+rX "$TMP_DIR/failing-supabase"
 if PGPASSWORD="$PASSWORD" docker run --rm --network "container:$POSTGRES" \
   --entrypoint /usr/local/bin/supabase -e HOME=/tmp/supabase-home -e NO_COLOR=1 \
   -e PGSSLMODE=disable -e PGPASSWORD \
   -v "$TMP_DIR/failing-supabase:/tmp/failing/supabase:ro" \
   "$IMAGE" db push --remote=postgresql://factact_migrator@127.0.0.1:5432/factact_staging \
-  --include-all --skip-vault --yes --workdir /tmp/failing >"$RUN_ID-migration74-failure.log" 2>&1; then
-  echo 'synthetically failing migration 74 unexpectedly succeeded' >&2; exit 1
+  --include-all --skip-vault --yes --workdir /tmp/failing >"$RUN_ID-migration75-failure.log" 2>&1; then
+  echo 'synthetically failing migration 75 unexpectedly succeeded' >&2; exit 1
 fi
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
-  -U postgres -d factact_staging -c 'select count(*) from supabase_migrations.schema_migrations')" = '73'
+  -U postgres -d factact_staging -c 'select count(*) from supabase_migrations.schema_migrations')" = '74'
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
-  -U postgres -d factact_staging -c "select to_regrole('factact_identity_executor') is null")" = 't'
+  -U postgres -d factact_staging -c "select to_regrole('factact_grant_executor') is null")" = 't'
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
-  -U postgres -d factact_staging -c "select count(*) from pg_policies where policyname='identity_executor_active'")" = '0'
+  -U postgres -d factact_staging -c "select count(*) from pg_policies where policyname like 'grant_executor_%'")" = '0'
 runner >"$RUN_ID-preflight-after-rollback.json"
-grep -F '"beforeState":"BASELINE_73"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
-grep -F '"afterState":"BASELINE_73"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
+grep -F '"beforeState":"BASELINE_74"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
+grep -F '"afterState":"BASELINE_74"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
 
-# Apply only migration 74 with the approved runner, then prove existing rows
-# and Audit are unchanged and the complete Runtime/OIDC session chain works.
+# Apply only migration 75 with the approved runner, then prove existing rows
+# and the already accepted Runtime/OIDC session chain remain unchanged.
 MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
-MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline73" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
-  runner >"$RUN_ID-apply74.json"
-grep -F '"beforeState":"BASELINE_73"' "$RUN_ID-apply74.json" >/dev/null
-grep -F '"afterState":"INSTALLED_74"' "$RUN_ID-apply74.json" >/dev/null
+MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline74" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
+  runner >"$RUN_ID-apply75.json"
+grep -F '"beforeState":"BASELINE_74"' "$RUN_ID-apply75.json" >/dev/null
+grep -F '"afterState":"INSTALLED_75"' "$RUN_ID-apply75.json" >/dev/null
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
   -U postgres -d factact_staging -c "select count(*) from factact.tenants where id='a1000000-0000-4000-8000-000000000001' and status='ACTIVE'")" = '1'
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
@@ -600,10 +595,10 @@ test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At
   -U factact_runtime -d factact_staging -c "select count(*) from factact_private.read_session(repeat('b',64))")" = '0'
 
 MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
-MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline74-noop" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
-  runner >"$RUN_ID-baseline74-noop.json"
-grep -F '"beforeState":"INSTALLED_74"' "$RUN_ID-baseline74-noop.json" >/dev/null
-grep -F '"afterState":"INSTALLED_74"' "$RUN_ID-baseline74-noop.json" >/dev/null
-echo 'BASELINE_73_TO_INSTALLED_74_PASS'
+MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline75-noop" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
+  runner >"$RUN_ID-baseline75-noop.json"
+grep -F '"beforeState":"INSTALLED_75"' "$RUN_ID-baseline75-noop.json" >/dev/null
+grep -F '"afterState":"INSTALLED_75"' "$RUN_ID-baseline75-noop.json" >/dev/null
+echo 'BASELINE_74_TO_INSTALLED_75_PASS'
 
 echo "D3D_ACCEPTANCE_PASS run_id=$RUN_ID"
