@@ -209,3 +209,46 @@ request counts. Typecheck and all five cases pass. This preparation does not its
 register the Hosted Grant Approver or issue a Grant; the concrete one-shot execution
 still requires the Product Owner's explicit consolidated execution approval and a fresh
 interactive Google proof.
+
+## D3-J2-R3 Hosted single Grant Approver registration
+
+The Product Owner approved execution record
+`PO-D3J2-R3-GRANT-APPROVER-20261212` against fixed preparation HEAD
+`1581b80a85717be960a88fa7038a4dede9205ed9`. The final one-shot wrapper commit was
+`962e15018a62d0efac034b489c220fe1c899617d`; both GitHub CI runs
+`48963793875` and `48963798165` completed successfully. Its isolated image was
+accepted as nonroot `65532:65532`, Node.js 24.23.0, npm audit zero, and Trivy
+CRITICAL 0 / HIGH 0. The temporary Registry digest was
+`sha256:f3a6f2760177d3b28f1600c84dcd3dbcb86c8e398706810332fb281784f63cc1`.
+
+The existing localhost Google verifier completed signature, issuer/subject, state,
+nonce, PKCE and verified-email checks. No token or personal identifier was recorded in
+logs or evidence. The fresh proof and existing Migration credential were passed to one
+temporary Private-VPC Cloud Run Job through a single-use version of the existing
+Migration Secret. Job execution `factact-d3j2r3-grant-approver-qfxqc` completed with
+the fixed `CREATED` marker. The transaction rechecked proof freshness after the
+advisory lock, resolved exactly one existing ACTIVE login-default Identity, retained
+the atLIB Tenant and existing ACTIVE Operator, created one ACTIVE approver and one
+bootstrap Audit, and issued no Scoped Grant.
+
+Independent read-back initially demonstrated the intended FORCE RLS boundary: the
+private approver row was visible to the Migration Principal while Audit and joined
+Tenant/Operator rows were not. A final SELECT-only read-back used Tenant-limited
+policies inside one transaction and rolled the transaction back. Execution
+`factact-d3j2r3-grant-readback-r3-b4czp` confirmed ACTIVE approvers 1, bootstrap Audits
+1, exact Identity/Operator/Audit binding 1, Scoped Grants 0, management requests 0,
+Migration history 75 with latest `20261212000100`, FORCE RLS 57/57 and residual
+temporary policies 0. No Operator, Identity, Role or Authority mutation statement was
+part of the bootstrap transaction.
+
+All four temporary Cloud Run Jobs were deleted, the single-use Migration Secret
+version 2 was destroyed, the temporary Registry image/tag was deleted, the Google
+proof was deleted, and the VM image/build/archive assets were removed. Both temporary
+OS Login public keys were removed and independently read back as absent. The permanent
+Cloud SQL instance/database, Migration Secret version 1, serving Application revision,
+Traffic, IAP, OAuth, Tenant, Operator, Identity, Role and Authority remained unchanged.
+The Auth Proxy metrics warning remains the accepted least-privilege observability gap;
+no monitoring IAM was added.
+
+This registration does not accept Grant issuance or formal service start.
+`SECURITY_NO_GO`, merge NO-GO and formal service-start NO-GO remain in force.

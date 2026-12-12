@@ -243,3 +243,17 @@ Registry image and Migration 75 state remain.
 This result does not authorize Hosted Grant Approver registration or Grant issuance.
 It does not change the serving Application, Traffic, IAP, OAuth, Identity or Operator.
 `SECURITY_NO_GO`, merge NO-GO and formal service-start NO-GO remain in force.
+
+## D3-J2-R3 Hosted Grant Approver result (2026-12-13)
+
+Approval `PO-D3J2-R3-GRANT-APPROVER-20261212` used the existing private Cloud SQL
+path, Migration Principal, ACTIVE atLIB Tenant/Operator/Identity and a fresh verified
+Google proof. Execution `factact-d3j2r3-grant-approver-qfxqc` created exactly one
+ACTIVE Grant Approver and one matching bootstrap Audit in one transaction. Independent
+transaction-scoped read-back confirmed exact binding 1, Scoped Grants 0, management
+requests 0, Migration 75, FORCE RLS 57/57 and residual policies 0.
+
+The single-use Secret version, temporary Jobs, temporary Registry image, proof, OS
+Login registrations and VM assets were removed. Existing Secret version 1, Cloud SQL,
+Application, Traffic, IAP, OAuth and business authority state were retained. No Grant
+was issued. `SECURITY_NO_GO`, merge NO-GO and formal service-start NO-GO remain.
