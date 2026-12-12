@@ -246,16 +246,16 @@ echo 'HOSTED_IMAGE_GATE_PASS'
 
 # A changed manifest is rejected even when the changed SQL hash is also updated.
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest.json"
-sed -i 's/8e29db3/8e29db4/' "$TMP_DIR/manifest.json"
+printf ' ' >>"$TMP_DIR/manifest.json"
 chmod 0444 "$TMP_DIR/manifest.json"
 expect_failure MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH runner_with_assets \
   "$TMP_DIR/manifest.json" "$ROOT/supabase/migrations"
 cp -R "$ROOT/supabase/migrations" "$TMP_DIR/migrations"
 cp "$ROOT/scripts/cloud-sql-migration-manifest.json" "$TMP_DIR/manifest-with-sql.json"
 last_file="$(find "$TMP_DIR/migrations" -maxdepth 1 -name '*.sql' -printf '%f\n' | sort | tail -n1)"
-old_hash="$(sed 's/$/\r/' "$TMP_DIR/migrations/$last_file" | sha256sum | cut -d' ' -f1)"
+old_hash="$(sed 's/\r$//' "$TMP_DIR/migrations/$last_file" | sed 's/$/\r/' | sha256sum | cut -d' ' -f1)"
 printf '\n-- synthetic simultaneous change\n' >>"$TMP_DIR/migrations/$last_file"
-new_hash="$(sed 's/$/\r/' "$TMP_DIR/migrations/$last_file" | sha256sum | cut -d' ' -f1)"
+new_hash="$(sed 's/\r$//' "$TMP_DIR/migrations/$last_file" | sed 's/$/\r/' | sha256sum | cut -d' ' -f1)"
 sed -i "s/$old_hash/$new_hash/" "$TMP_DIR/manifest-with-sql.json"
 chmod -R a+rX "$TMP_DIR/migrations"
 chmod 0444 "$TMP_DIR/manifest-with-sql.json"
@@ -545,6 +545,8 @@ grep -F '"afterState":"BASELINE_74"' "$RUN_ID-preflight-baseline74.json" >/dev/n
 # failure inside its transaction, then prove both the migration ledger and all
 # role/policy/function changes rolled back without repair or manual cleanup.
 cp -R "$ROOT/supabase" "$TMP_DIR/failing-supabase"
+sed -i 's/\r$//' \
+  "$TMP_DIR/failing-supabase/migrations/20261212000100_grant_executor_finalization.sql"
 sed -i '/^commit;$/i select 1/0; -- synthetic migration 75 rollback acceptance' \
   "$TMP_DIR/failing-supabase/migrations/20261212000100_grant_executor_finalization.sql"
 chmod -R a+rX "$TMP_DIR/failing-supabase"
