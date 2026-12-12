@@ -1,7 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {z} from 'zod';
-import {validateHostedInitialOperatorInputs,type HostedIdentityProof} from './hosted-initial-operator-bootstrap.js';
 
 const issuer='https://accounts.google.com';
 const approvalSchema=z.object({
@@ -10,6 +9,8 @@ const approvalSchema=z.object({
   requestPortalOnly:z.boolean(),readAuthorityMode:z.literal('SCOPED'),roles:z.tuple([]),
   issuer:z.literal(issuer),subject:z.string().min(1).max(1000),approvedByOperatorId:z.uuid(),
 }).strict();
+const proofSchema=z.object({issuer:z.literal(issuer),subject:z.string().min(1).max(1000),
+  verifiedEmail:z.email(),verifiedAt:z.iso.datetime()}).strict();
 export type HostedAdditionalOperatorApproval=z.infer<typeof approvalSchema>;
 export type HostedAdditionalOperatorResult='CREATED'|'EXISTS';
 const policy='hosted_additional_operator_bootstrap';
@@ -57,11 +58,12 @@ function exact(s:Awaited<ReturnType<typeof state>>,a:HostedAdditionalOperatorApp
 export async function bootstrapHostedAdditionalOperator(pool:Pool,approvalInput:unknown,proofInput:unknown,
   options:{now?:number;injectFailure?:boolean}={}):Promise<HostedAdditionalOperatorResult>{
   const a=approvalSchema.parse(approvalInput);
-  const proof=proofInput as HostedIdentityProof;
-  // Reuse the existing proof freshness/email/issuer/subject validation without allowing roles or a new Tenant.
-  validateHostedInitialOperatorInputs({approvalId:a.approvalId,tenantId:a.tenantId,tenantName:'existing',
-    operatorId:a.operatorId,operatorEmail:a.operatorEmail,operatorDisplayName:a.operatorDisplayName,
-    roles:['OPERATOR'],readAuthorityMode:'SCOPED',issuer:a.issuer,subject:a.subject},proof,options.now);
+  const proof=proofSchema.parse(proofInput),now=options.now??Date.now(),age=now-Date.parse(proof.verifiedAt);
+  if(age<0||age>10*60*1000)throw new Error('Fresh verified Google identity proof required');
+  if(proof.issuer!==a.issuer||proof.subject!==a.subject)
+    throw new Error('Verified Google identity does not match the approved issuer/subject');
+  if(proof.verifiedEmail.toLowerCase()!==a.operatorEmail.toLowerCase())
+    throw new Error('Verified Google email does not match the approved Operator email');
   const client=await pool.connect();
   try{
     await client.query('begin');
