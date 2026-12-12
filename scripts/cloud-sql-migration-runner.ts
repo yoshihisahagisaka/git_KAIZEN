@@ -14,7 +14,7 @@ const EXPECTED={
   applicationTree:'0f0c1f57e87b3e55d1842c2442373a764d7876d9',
   cliVersion:'3.5.0',migrationCount:75,baselineMigrationCount:74,forceRls:57,
   executorFunctions:49,runtimeRpcs:27,identityExecutorFunctions:10,grantExecutorFunctions:4,
-  manifestSha256:'21a6711dcdaa6539375e94c0bdceada345ff7f1e16b1d871fe36e2a50a81a12e',
+  manifestSha256:'11221a77efe665ab523244af7489f8de65d7d60ff7337aedb318527a10cf5fc6',
   aclLedgerSha256:'e89deb7041ce5f1d9f467b5da501772ad77dfe8566cb25cec5b4a898a16b8d53',
 } as const;
 const RUNNER_ROOT=dirname(fileURLToPath(import.meta.url));
