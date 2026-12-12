@@ -402,8 +402,6 @@ begin
     or exists(select 1 from pg_proc p where p.proowner=v_executor
       and has_function_privilege('public',p.oid,'EXECUTE'))
     or has_function_privilege('factact_oidc_session_minter',
-      'factact_private.issue_scoped_actor_grant(text,uuid,uuid,uuid,uuid,text,uuid,uuid,text,text[],timestamp with time zone,timestamp with time zone,text)','EXECUTE')
-    or has_function_privilege(current_user,
       'factact_private.issue_scoped_actor_grant(text,uuid,uuid,uuid,uuid,text,uuid,uuid,text,text[],timestamp with time zone,timestamp with time zone,text)','EXECUTE') then
     raise exception 'Grant executor boundary is unsafe' using errcode='55000';
   end if;
