@@ -1,0 +1,33 @@
+FROM docker.io/library/node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS build
+WORKDIR /build
+COPY package.json package-lock.json .npmrc ./
+COPY apps/web/package.json apps/web/package.json
+COPY packages/domain/package.json packages/domain/package.json
+COPY packages/application/package.json packages/application/package.json
+RUN npm ci
+COPY scripts/hosted-grant-approver-bootstrap.ts ./scripts/hosted-grant-approver-bootstrap.ts
+RUN ./node_modules/.bin/esbuild scripts/hosted-grant-approver-bootstrap.ts \
+      --bundle --platform=node --packages=external --format=esm --target=node24 \
+      --outfile=/build/bootstrap.mjs
+
+FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:66c84ac0dbbe2bb75fd0c7fcd28af52c0de2eadf7ae94fa37e9e7f17d75d6098 AS proxy
+
+FROM docker.io/library/node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS runner
+ENV NODE_ENV=production HOME=/home/nonroot
+WORKDIR /app
+COPY package.json package-lock.json .npmrc ./
+COPY apps/web/package.json apps/web/package.json
+COPY packages/domain/package.json packages/domain/package.json
+COPY packages/application/package.json packages/application/package.json
+RUN apk upgrade --no-cache \
+ && npm ci --omit=dev \
+ && npm cache clean --force \
+ && mkdir -p /home/nonroot \
+ && chown 65532:65532 /home/nonroot \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+ && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
+COPY --from=build /build/bootstrap.mjs ./bootstrap.mjs
+COPY --from=proxy /cloud-sql-proxy /cloud-sql-proxy
+RUN chmod 0555 /cloud-sql-proxy && chmod -R a+rX /app
+USER 65532:65532
+ENTRYPOINT ["node","/app/bootstrap.mjs"]

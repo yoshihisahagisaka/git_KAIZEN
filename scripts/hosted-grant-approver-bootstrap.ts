@@ -19,6 +19,10 @@ const proofSchema=z.object({
   issuer:z.literal(issuer),subject:z.string().min(1).max(1000),
   verifiedEmail:z.literal(approvedEmail),verifiedAt:z.iso.datetime(),
 }).strict();
+const bundleSchema=z.object({
+  databasePassword:z.string().min(1),approvalId:z.string().min(8).max(128).regex(/^[A-Za-z0-9._:-]+$/u),
+  tenantName:z.literal('atLIB'),proof:proofSchema,
+}).strict();
 export type HostedGrantApproverApproval=z.infer<typeof approvalSchema>;
 
 export function validateHostedGrantApproverInputs(approvalInput:unknown,proofInput:unknown,now=Date.now()){
@@ -79,6 +83,17 @@ export async function verifyHostedGrantApproverTarget(pool:Pool,env:NodeJS.Proce
     throw Error('Hosted Grant approver database contract mismatch');
 }
 
+async function resolveHostedApproval(pool:Pool,bundle:z.infer<typeof bundleSchema>){
+  const identity=await pool.query<{tenant_id:string;operator_id:string}>(`select tenant_id,operator_id
+    from factact_private.operator_identities where issuer=$1 and subject=$2
+      and status='ACTIVE' and is_login_default order by tenant_id,operator_id`,
+    [bundle.proof.issuer,bundle.proof.subject]);
+  if(identity.rowCount!==1)throw Error('Verified Google identity must have one ACTIVE login-default binding');
+  return approvalSchema.parse({approvalId:bundle.approvalId,tenantId:identity.rows[0]?.tenant_id,
+    operatorId:identity.rows[0]?.operator_id,issuer:bundle.proof.issuer,subject:bundle.proof.subject,
+    approvedEmail:bundle.proof.verifiedEmail});
+}
+
 export async function provisionHostedGrantApprover(pool:Pool,approvalInput:unknown,proofInput:unknown,
   options:{now?:number;injectFailure?:boolean}={}):Promise<'CREATED'|'EXISTS'>{
   const approval=approvalSchema.parse(approvalInput);
@@ -104,8 +119,10 @@ export async function provisionHostedGrantApprover(pool:Pool,approvalInput:unkno
       join factact.operators o on o.tenant_id=m.tenant_id and o.id=m.operator_id and o.status='ACTIVE'
       join factact.tenants t on t.id=m.tenant_id and t.status='ACTIVE'
       where m.issuer=$1 and m.subject=$2 and m.tenant_id=$3 and m.operator_id=$4
-        and m.status='ACTIVE' and m.is_login_default for share of m,o,t`,
-      [approval.issuer,approval.subject,approval.tenantId,approval.operatorId]);
+        and m.status='ACTIVE' and m.is_login_default and lower(o.email)=lower($5) and t.name=$6
+      for share of m,o,t`,
+      [approval.issuer,approval.subject,approval.tenantId,approval.operatorId,
+       approval.approvedEmail,'atLIB']);
     if(binding.rowCount!==1)throw Error('Approved identity must be the existing ACTIVE login-default Operator binding');
 
     const existing=await client.query<{issuer:string;subject:string;status:string}>(
@@ -145,10 +162,17 @@ export async function provisionHostedGrantApprover(pool:Pool,approvalInput:unkno
 async function main(){
   if(process.env.HOSTED_GRANT_APPROVER_BOOTSTRAP_APPROVED!=='true')
     throw Error('Explicit Hosted Grant approver bootstrap approval required');
-  const databaseUrl=process.env.MIGRATION_DATABASE_URL,password=process.env.MIGRATION_DATABASE_PASSWORD;
+  const databaseUrl=process.env.MIGRATION_DATABASE_URL;
   const approvalFile=process.env.HOSTED_GRANT_APPROVER_APPROVAL_FILE;
   const proofFile=process.env.HOSTED_GRANT_APPROVER_PROOF_FILE;
-  if(!databaseUrl||!password||!approvalFile||!proofFile)throw Error('Hosted Grant approver bootstrap inputs required');
+  const bundleFile=process.env.HOSTED_GRANT_APPROVER_BUNDLE_FILE;
+  if(!databaseUrl||(!bundleFile&&(!process.env.MIGRATION_DATABASE_PASSWORD||!approvalFile||!proofFile)))
+    throw Error('Hosted Grant approver bootstrap inputs required');
+  if(bundleFile&&(process.env.MIGRATION_DATABASE_PASSWORD||approvalFile||proofFile))
+    throw Error('Hosted Grant approver bootstrap input modes cannot be combined');
+  const bundle=bundleFile?bundleSchema.parse(JSON.parse(await readFile(bundleFile,'utf8'))):undefined;
+  const password=bundle?.databasePassword??process.env.MIGRATION_DATABASE_PASSWORD;
+  if(!password)throw Error('Hosted Grant approver database credential missing');
   const url=new URL(databaseUrl);
   if(url.protocol!=='postgresql:'||decodeURIComponent(url.username)!=='factact_migrator'||
     decodeURIComponent(url.pathname.slice(1))!=='factact_staging'||url.password||url.search||url.hash)
@@ -162,8 +186,9 @@ async function main(){
   try{
     await waitForHostedProxy(Number(url.port),proxy);
     await verifyHostedGrantApproverTarget(pool,process.env);
-    const result=await provisionHostedGrantApprover(pool,
-      JSON.parse(await readFile(approvalFile,'utf8')),JSON.parse(await readFile(proofFile,'utf8')));
+    const approval=bundle?await resolveHostedApproval(pool,bundle):JSON.parse(await readFile(approvalFile!,'utf8'));
+    const proof=bundle?.proof??JSON.parse(await readFile(proofFile!,'utf8'));
+    const result=await provisionHostedGrantApprover(pool,approval,proof);
     console.log(`Hosted single Grant approver bootstrap: ${result}; no identity or credential logged.`);
   }finally{
     await pool.end();

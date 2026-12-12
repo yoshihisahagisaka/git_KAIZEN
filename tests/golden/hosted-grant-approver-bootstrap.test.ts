@@ -19,6 +19,9 @@ beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});},60_0
 beforeEach(async()=>{
   await db.reset();
   await db.admin.query('delete from factact_private.scoped_grant_approvers');
+  await db.admin.query('update factact.tenants set name=$1 where id=$2',['atLIB',ids.tenant]);
+  await db.admin.query('update factact.operators set email=$1 where tenant_id=$2 and id=$3',
+    [approval.approvedEmail,ids.tenant,ids.operator]);
   await db.admin.query(`insert into factact_private.operator_identities
     (issuer,subject,tenant_id,operator_id,status,is_login_default)
     values($1,$2,$3,$4,'ACTIVE',true)`,[approval.issuer,subject,ids.tenant,ids.operator]);
