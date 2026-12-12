@@ -170,3 +170,82 @@ performed by D3-J1-R4.
 `SECURITY_NO_GO` and formal service-in `NO-GO` remain in force. Hosted
 Migration 74 requires a separate explicit approval after all immutable image,
 Job, backup and read-back values are fixed.
+
+## D3-J1-R5 Hosted single apply and SSO acceptance — 2026-12-12
+
+Product Owner approval fixed the D3-J1-R5 execution to one Hosted application
+of Migration 74, followed by SELECT-only read-back. Migrations 001-073 were not
+reapplied, the Application image was not rebuilt, and no Operator, Identity or
+Grant record was changed.
+
+### Immutable runner and backup
+
+- Runner source commit/tree:
+  `44f5d3b39cb1588dbc6e12d608dc143f895e9263` /
+  `3d46838d2aca99b39c9ca1d17c90af9099636e4a`.
+- Registry image:
+  `asia-northeast1-docker.pkg.dev/pj-factact/factact-staging/migration-runner@sha256:b45207c6e3676b4be0736899bee07a19c203c336d1d87c44c0a570d78ea73249`.
+- Registry image config:
+  `sha256:2ffecd0ed88e60b6c0b0a36b7df99ec29613ddbe8c7d8924620f828b6a03c5f5`.
+- SBOM SHA-256:
+  `b2f659dcfef384f92abe10b9e7842c0952677b3d0b3ae05605a24ebaaabbd98a`.
+- Trivy JSON SHA-256:
+  `64595d71eddc7193d12800bdc688635d37f9d714fa1b7bfda40689789face901`;
+  CRITICAL 0 / HIGH 0 with a fresh database.
+- Runtime: Node.js 24.23.0, Supabase CLI 3.5.0, UID/GID 65532/65532.
+- On-demand Cloud SQL backup `1797014254895` completed `SUCCESSFUL` before
+  apply (2026-12-12 03:37-03:39 JST). Existing backup/PITR and deletion
+  protection remained enabled.
+
+### Hosted execution
+
+Temporary Jobs used the existing Migration SA, Secret version 1, Direct VPC,
+Private IP, task 1, parallelism 1, retry 0 and 1200-second timeout. The
+existing `factact-staging-migration-preflight` Job remained generation 3 and
+was not repurposed.
+
+1. Preflight execution `factact-d3j1r5-preflight-7zshx` returned `PASS` with
+   exact `BASELINE_73`, migrations 73 to 73, 57/57 FORCE RLS, 49 business
+   Executor functions, 27 Runtime RPCs, zero unwanted EXECUTE and four
+   business ADMIN-only memberships.
+2. Apply execution `factact-d3j1r5-apply-5z7vr` ran once with approval ID
+   `PO-D3J1-R5-MIGRATION74-20261212`. It returned `PASS`, exact
+   `BASELINE_73 -> INSTALLED_74`, ten Identity Executor functions, two
+   identity policies and one identity ADMIN-only membership in addition to
+   the unchanged business ledger.
+3. Post-apply SELECT-only execution `factact-d3j1r5-preflight-hd8ln` returned
+   `PASS`, exact `INSTALLED_74 -> INSTALLED_74`, and the same RLS/ACL/Role
+   read-back. Apply was not rerun as a no-op.
+
+Both temporary Jobs were deleted after evidence capture. The Registry image
+was retained as the immutable execution artifact. The temporary Cloud Shell
+OCI archive, local Docker tag and temporary `skopeo` package were removed;
+the host-file pin used only during Registry transfer was restored and its
+backup removed.
+
+### Google SSO, Session and logout
+
+After all database gates passed, canonical traffic was moved from
+`factact-private-d3i2-0914275c` to the already-ready
+`factact-private-d3j1r2-oidc` revision. This changed traffic only; the accepted
+Application OCI index
+`sha256:0553079f5a09d5d5ba7ed6663f3fbbe7c4b63967abfc45d6650390f43f857a1a`
+was not rebuilt. The revision continued to reference OIDC client Secret
+version 2, Runtime/OIDC database Secret version 1 and the fixed Cloud SQL
+Proxy digest. IAP remained enabled and the only Cloud Run Invoker was the IAP
+service agent.
+
+The Product Owner performed one new Google login. The callback returned 302,
+`GET /api/session` and scoped Session/Support/Knowledge APIs returned 200, and
+the ADMIN-only operator-policy API returned 403. This proves the registered
+Identity resolved, an authenticated DB Session was created, SCOPED authority
+was retained and no automatic ADMIN elevation occurred. The Product Owner
+then logged out; `POST /auth/logout` returned 200 and the UI returned to the
+login screen. Pre-login `GET /api/session` returned 401, preserving the
+protected unauthenticated boundary. Tokens, Google subject and credentials
+were not recorded in this evidence.
+
+Migration 74, Google SSO, Session creation, SCOPED authority and logout are
+accepted for this Hosted staging candidate. `SECURITY_NO_GO`, formal
+service-in `NO-GO`, Merge `NO-GO`, production data input `NO-GO` and external
+notification `NO-GO` remain in force.
