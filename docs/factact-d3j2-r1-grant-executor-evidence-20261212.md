@@ -184,3 +184,28 @@ Registration must not create or modify an Operator, Identity, Role, Authority, S
 Grant or management receipt. Credentials and personal identifiers must not be written
 to logs or evidence. Registration and any later Grant issuance remain separate approval
 gates.
+
+## D3-J2-R3 registration residual gate
+
+The existing one-shot bootstrap transaction was retained and minimally hardened before
+Hosted execution. The executable wrapper now fixes the exact GCP project, project
+number, Cloud SQL instance/connection and `factact_staging` database; starts the pinned
+Cloud SQL Auth Proxy on the private path; and requires PostgreSQL 17, exact Migration
+history 75 with latest version `20261212000100`, FORCE RLS 57/57 and the dedicated
+`factact_migrator` attributes (non-SUPERUSER, CREATEROLE, non-BYPASSRLS).
+
+Inside the transaction, the proof freshness and exact issuer/subject are rechecked only
+after the advisory lock is acquired. The live principal is rechecked before temporary
+policies are created. A residual bootstrap policy fails closed. Exact `EXISTS` requires
+the same ACTIVE issuer/subject plus one Audit whose actor, approval ID and source all
+match; a partial or altered Audit fails closed. Proxy termination is bounded on both
+success and failure.
+
+The isolated PostgreSQL 17 acceptance now contains five cases. They cover create plus
+exact idempotent replay, stale/mismatched proof, injected-failure rollback and policy
+cleanup, fixed Hosted target/Migration Principal rejection, exact existing Audit
+validation, and invariance of Operator, Role, Identity, Scoped Grant and management
+request counts. Typecheck and all five cases pass. This preparation does not itself
+register the Hosted Grant Approver or issue a Grant; the concrete one-shot execution
+still requires the Product Owner's explicit consolidated execution approval and a fresh
+interactive Google proof.
