@@ -34,7 +34,7 @@ const audit=(id:string)=>db.admin.query<{event_type:string;actor_operator_id:str
  `select event_type,actor_operator_id from factact.audit_events
   where aggregate_type='SCOPED_ACTOR_GRANT' and aggregate_id=$1 order by occurred_at,id`,[id]);
 
-beforeAll(async()=>{db=await testDatabase();store=new PgIdentityStore(db.runtime,db.oidc);},60_000);
+beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});store=new PgIdentityStore(db.runtime,db.oidc);},60_000);
 beforeEach(async()=>{
  await db.reset();
  await db.admin.query('delete from factact_private.scoped_grant_approvers');
@@ -172,5 +172,35 @@ describe('single verified identity approval for scoped Grant management',()=>{
   await registerApprovedIdentity();
   await expect(db.runtime.query('select * from factact_private.scoped_grant_approvers')).rejects.toMatchObject({code:'42501'});
   await expect(db.runtime.query('delete from factact.scoped_actor_grants')).rejects.toMatchObject({code:'42501'});
+ });
+
+ it('keeps the Grant Executor bounded and restores caller Tenant context',async()=>{
+  await registerApprovedIdentity();
+  const client=await db.runtime.connect(),callerTenant=randomUUID(),id=randomUUID();
+  try {
+   await client.query(`select set_config('factact.tenant_id',$1,false)`,[callerTenant]);
+   expect((await client.query<{grant_id:string}>(`select factact_private.issue_scoped_actor_grant(
+    $1,$2,$3,$4,$5,'SERVICE',null,null,'SUPPORT',$6,$7::timestamptz,null,$8) grant_id`,
+   [approvedHash,id,actor,ids.service,ids.contract,['READ'],'2026-11-08T00:00:00Z','bounded executor acceptance'])).rows[0]?.grant_id).toBe(id);
+   expect((await client.query<{tenant:string}>(`select current_setting('factact.tenant_id') tenant`)).rows[0]?.tenant)
+    .toBe(callerTenant);
+   await expect(client.query('set role factact_grant_executor')).rejects.toMatchObject({code:'42501'});
+  } finally {client.release();}
+
+  const boundary=await db.admin.query(`select
+   (select count(*)::int from pg_proc where proowner='factact_grant_executor'::regrole) owned,
+   has_function_privilege('public','factact_private.issue_scoped_actor_grant(text,uuid,uuid,uuid,uuid,text,uuid,uuid,text,text[],timestamptz,timestamptz,text)','EXECUTE') public_issue,
+   has_function_privilege('factact_oidc_session_minter','factact_private.issue_scoped_actor_grant(text,uuid,uuid,uuid,uuid,text,uuid,uuid,text,text[],timestamptz,timestamptz,text)','EXECUTE') oidc_issue,
+   has_function_privilege('factact_migrator','factact_private.issue_scoped_actor_grant(text,uuid,uuid,uuid,uuid,text,uuid,uuid,text,text[],timestamptz,timestamptz,text)','EXECUTE') migrator_issue`);
+  expect(boundary.rows[0]).toEqual({owned:4,public_issue:false,oidc_issue:false,migrator_issue:false});
+
+  const admin=await db.admin.connect();
+  try {
+   await admin.query('begin');await admin.query('set local role factact_grant_executor');
+   await admin.query(`select set_config('factact.tenant_id',$1,true)`,[ids.tenant]);
+   await expect(admin.query(`update factact.operators set id=id where tenant_id=$1`,[ids.tenant]))
+    .rejects.toMatchObject({code:'42501'});
+   await admin.query('rollback');
+  } finally {admin.release();}
  });
 });
