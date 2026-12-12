@@ -74,7 +74,7 @@ Procedure/FAQ以降は正規Commandで記録する。
 
 | Actor | scope_kind | recipient | object_kind | operations | Grant数 |
 | --- | --- | --- | --- | --- | ---: |
-| Reception | SERVICE_RECIPIENT | A | SUPPORT | CREATE, READ, UPDATE | 1 |
+| Reception | SERVICE_RECIPIENT | A | SUPPORT | CREATE, READ, UPDATE, APPROVE | 1 |
 | Reception | SERVICE_RECIPIENT | A | REGISTRY | READ | 1 |
 | Reception | SERVICE_RECIPIENT | A | PROCEDURE | READ | 1 |
 | Reception | SERVICE | - | KNOWLEDGE | READ, CREATE | 1 |

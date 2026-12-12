@@ -28,6 +28,7 @@
     "db:provision-grant-approver": "tsx --env-file=.env scripts/provision-scoped-grant-approver.ts",
     "db:bootstrap-hosted-grant-approver": "tsx scripts/hosted-grant-approver-bootstrap.ts",
     "db:bootstrap-hosted-operator": "tsx scripts/hosted-initial-operator-bootstrap.ts",
+    "db:bootstrap-hosted-sonix": "tsx scripts/hosted-sonix-bootstrap.ts",
     "db:migrate": "supabase migration up --local",
     "db:preflight-registry-executor": "tsx scripts/registry-migration-preflight.ts",
     "db:reset": "supabase db reset --local",

@@ -1,0 +1,69 @@
+import {spawn} from 'node:child_process';
+import {readFile} from 'node:fs/promises';
+import {connect} from 'node:net';
+import {pathToFileURL} from 'node:url';
+import {Pool} from 'pg';
+import {bootstrapHostedAdditionalOperator} from './hosted-additional-operator-bootstrap.js';
+import {bootstrapHostedSonixPrerequisites} from './hosted-sonix-synthetic-prerequisites.js';
+
+const fixedTarget={project:'pj-factact',projectNumber:'778611433109',instance:'factact-staging-pg17',
+  connection:'pj-factact:asia-northeast1:factact-staging-pg17',database:'factact_staging'} as const;
+
+async function waitForProxy(port:number,proxy:ReturnType<typeof spawn>){
+  for(let attempt=0;attempt<60;attempt++){
+    if(proxy.exitCode!==null)throw new Error('Hosted SONIX bootstrap Cloud SQL Proxy exited');
+    if(await new Promise<boolean>(resolve=>{const socket=connect({host:'127.0.0.1',port},()=>{socket.destroy();resolve(true);});socket.once('error',()=>resolve(false));}))return;
+    await new Promise(resolve=>setTimeout(resolve,1000));
+  }
+  throw new Error('Hosted SONIX bootstrap Cloud SQL Proxy unavailable');
+}
+
+export async function verifyHostedSonixBootstrapTarget(pool:Pool,env:NodeJS.ProcessEnv){
+  if(env.HOSTED_GCP_PROJECT_ID!==fixedTarget.project||env.HOSTED_GCP_PROJECT_NUMBER!==fixedTarget.projectNumber||
+    env.HOSTED_CLOUD_SQL_INSTANCE!==fixedTarget.instance||env.HOSTED_INSTANCE_CONNECTION_NAME!==fixedTarget.connection||
+    env.HOSTED_DATABASE_NAME!==fixedTarget.database)throw new Error('Hosted SONIX bootstrap target approval mismatch');
+  const {rows:[row]}=await pool.query(`select current_database() database,current_user principal,
+    current_setting('server_version_num')::integer server_version_num,
+    (select count(*)::integer from supabase_migrations.schema_migrations) migrations,
+    (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace
+      where n.nspname='factact' and c.relkind='r' and c.relrowsecurity and c.relforcerowsecurity) force_rls,
+    (select rolsuper from pg_roles where rolname=current_user) rolsuper,
+    (select rolcreaterole from pg_roles where rolname=current_user) rolcreaterole,
+    (select rolbypassrls from pg_roles where rolname=current_user) rolbypassrls`);
+  if(row?.database!==fixedTarget.database||row?.principal!=='factact_migrator'||row?.server_version_num<170000||
+    row?.server_version_num>=180000||row?.migrations!==75||row?.force_rls!==57||row?.rolsuper!==false||
+    row?.rolcreaterole!==true||row?.rolbypassrls!==false)throw new Error('Hosted SONIX bootstrap database contract mismatch');
+}
+
+async function main(){
+  if(process.env.D4B_BOOTSTRAP_APPROVED!=='true')throw new Error('Explicit D4-B bootstrap approval is required');
+  const mode=process.env.D4B_BOOTSTRAP_MODE;
+  if(mode!=='additional-operator'&&mode!=='prerequisites')throw new Error('D4-B bootstrap mode is invalid');
+  const rawUrl=process.env.MIGRATION_DATABASE_URL,password=process.env.MIGRATION_DATABASE_PASSWORD;
+  const connection=process.env.HOSTED_INSTANCE_CONNECTION_NAME;
+  if(!rawUrl||!password||!connection)throw new Error('D4-B bootstrap connection inputs are missing');
+  const url=new URL(rawUrl);
+  if(url.protocol!=='postgresql:'||url.password||url.search||url.hash)throw new Error('D4-B database URL must not contain credentials or options');
+  const proxy=spawn('/cloud-sql-proxy',['--address','127.0.0.1','--port',url.port,'--private-ip',connection],{stdio:['ignore','inherit','inherit']});
+  const pool=new Pool({host:url.hostname,port:Number(url.port),user:decodeURIComponent(url.username),
+    database:decodeURIComponent(url.pathname.slice(1)),password,ssl:false,max:1,application_name:'factact_d4b_bootstrap'});
+  try{
+    await waitForProxy(Number(url.port),proxy);await verifyHostedSonixBootstrapTarget(pool,process.env);
+    if(mode==='additional-operator'){
+      const approval=process.env.D4B_OPERATOR_APPROVAL_FILE,proof=process.env.D4B_IDENTITY_PROOF_FILE;
+      if(!approval||!proof)throw new Error('D4-B Operator approval/proof inputs are missing');
+      console.log(`D4-B additional Operator bootstrap: ${await bootstrapHostedAdditionalOperator(pool,
+        JSON.parse(await readFile(approval,'utf8')),JSON.parse(await readFile(proof,'utf8')))}`);
+    }else{
+      const manifest=process.env.D4B_PREREQUISITE_MANIFEST_FILE;
+      if(!manifest)throw new Error('D4-B prerequisite manifest input is missing');
+      console.log(`D4-B prerequisite bootstrap: ${await bootstrapHostedSonixPrerequisites(pool,JSON.parse(await readFile(manifest,'utf8')))}`);
+    }
+  }finally{
+    await pool.end();
+    if(proxy.exitCode===null){proxy.kill('SIGTERM');await Promise.race([new Promise(resolve=>proxy.once('exit',resolve)),new Promise(resolve=>setTimeout(resolve,5000))]);if(proxy.exitCode===null)proxy.kill('SIGKILL');}
+  }
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)
+  main().catch(()=>{console.error('D4-B Hosted bootstrap failed closed.');process.exitCode=1;});
