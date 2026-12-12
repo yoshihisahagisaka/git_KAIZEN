@@ -218,3 +218,28 @@ After that acceptance, the same immutable Apply Job was executed exactly once mo
 The Apply-capable Job and temporary read-back Job were deleted and independently confirmed absent. The generation-3 preflight Job, registry image, Cloud SQL instance/database, applied migration state, dedicated service accounts, Secret version 1, VPC/subnet/PSA and successful backup remain. Final read-back found Cloud SQL RUNNABLE, PostgreSQL 17.12, private IP only, backup/PITR/deletion protection unchanged, Secret version 1 enabled, zero user-managed SA keys and no active Cloud SQL operation. No temporary SSH key, IAP tunnel, VM asset, SA, Secret or IAM binding was created in D3-H.
 
 The Auth Proxy metrics warning remains the accepted least-privilege observability gap; no monitoring IAM was added. D3-H incurred only the on-demand backup storage and short Cloud Run Job executions; no permanent billable resource was added. Exact billing is provider-accounting dependent. Hosted Migration Apply is accepted for this fixed Staging database only. Overall `SECURITY_NO_GO`, application deployment NO-GO, merge NO-GO and production release NO-GO remain in force.
+
+## D3-J2-R2 Migration 75 Hosted result (2026-12-12)
+
+The Product Owner authorized a forward-only update from exact `BASELINE_74` to
+`INSTALLED_75`. The immutable Runner was published as OCI index
+`sha256:97fd0f778cf9b8b4232b1f464829463446255fb2d8506535585f7e28c90a1b6c`,
+selecting linux/amd64 manifest
+`sha256:a4707c01d84af5916c21ee057c6df704b1f8e558e8bbc56d9a17d61c64da1577`.
+The exact preflight passed at 74/74. Backup ID `1797061675110` then completed
+SUCCESSFUL. The one approved Apply execution `factact-d3j2r2-apply-glhv7` applied only
+Migration 75 and returned `INSTALLED_75`; it did not reapply migrations 001-074.
+Post-Apply execution `factact-d3j2r2-preflight-gx7mh` passed at 75/75 with no-op
+history and the fixed RLS/ACL ledger.
+
+The accepted state is FORCE RLS 57/57, business Executor functions 49, Runtime RPCs
+27, Identity Executor functions 10, Grant Executor functions 4, Grant Runtime EXECUTE
+2, Grant policies 14 and zero unwanted PUBLIC/OIDC/Migrator EXECUTE. The Grant ledger
+also verifies zero table-level grants and the exact column-level privilege set. Both
+temporary Jobs and all temporary SSH/VM assets were removed. The permanent preflight
+Job, private Cloud SQL instance/database, Secret version 1, service accounts, network,
+Registry image and Migration 75 state remain.
+
+This result does not authorize Hosted Grant Approver registration or Grant issuance.
+It does not change the serving Application, Traffic, IAP, OAuth, Identity or Operator.
+`SECURITY_NO_GO`, merge NO-GO and formal service-start NO-GO remain in force.

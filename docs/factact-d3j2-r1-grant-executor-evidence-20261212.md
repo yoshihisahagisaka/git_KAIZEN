@@ -99,6 +99,88 @@ Migration 75 read-back; no Grant issuance is included.
 
 ## Remaining gates
 
-- Registering the Runner image, Hosted Migration 75 Apply, and Hosted Grant Approver
-  registration are not performed and require separate Product Owner approval.
+- Hosted Grant Approver registration is not performed. It remains a separately approved
+  operation after the fixed Identity, Operator, tenant and fresh Google proof are
+  independently read back. No Scoped Grant issuance is included.
 - SECURITY_NO_GO, Merge NO-GO, and formal service-start NO-GO remain in force.
+
+## D3-J2-R2 Hosted Migration 75 acceptance
+
+Product Owner approval covered immutable Runner publication, one Hosted preflight,
+one Migration 75 Apply, independent read-back, one post-Apply SELECT-only preflight,
+and cleanup. The fixed migration source remained commit
+`8e29db33130fe6d86c274535d4566161ced15a93`, tree
+`0f0c1f57e87b3e55d1842c2442373a764d7876d9`. Migration 75 SHA-256 was
+`8d93745444253908b94743fdd99b6d4787dc17dd5a68a9497ca8f37cea7c6570`;
+the 75-file manifest and ACL ledger remained
+`11221a77efe665ab523244af7489f8de65d7d60ff7337aedb318527a10cf5fc6`
+and `e89deb7041ce5f1d9f467b5da501772ad77dfe8566cb25cec5b4a898a16b8d53`.
+
+The completed image ran Node.js 24.23.0, Supabase CLI 3.5.0 and UID/GID 65532.
+Artifact Registry read-back fixed:
+
+- OCI index `sha256:97fd0f778cf9b8b4232b1f464829463446255fb2d8506535585f7e28c90a1b6c`;
+- linux/amd64 manifest `sha256:a4707c01d84af5916c21ee057c6df704b1f8e558e8bbc56d9a17d61c64da1577`;
+- image config `sha256:1e6edcd413d1373090a11f6f261db4fce37b8b7d53290e0132ee69fda26fe605`.
+
+The build archive SHA-256 was
+`bd71369fc0734d700abc95928594bb02194f897d35179ef0c6e63c4b94bee882`.
+CycloneDX SBOM SHA-256 was
+`d0292bf327128227e68ae47f0444b17802de648f4526724c3c3ea19e3babd210`;
+Trivy JSON SHA-256 was
+`d8633b7965e046ec8af16150c04f35e6479e8511b96541f039f840b67dce0df0`,
+with CRITICAL 0 and HIGH 0. Registry publication used the authenticated local gcloud
+credential helper and pinned official `crane` v0.22.1. No credential or Docker config was
+sent to the build VM.
+
+Temporary preflight Job definition SHA-256 was
+`14e344e1de38310ae33140c262d393b8f22fef5b90af7986e3de8b26d03a0a3c`.
+Execution `factact-d3j2r2-preflight-8p8hx` returned runner PASS with exact
+`BASELINE_74` before and after, FORCE RLS 57/57, business Executor functions 49,
+Runtime RPCs 27, Identity Executor functions 10, Identity policies 2, existing
+ADMIN-only memberships 5 in total, and zero unwanted PUBLIC/OIDC/Migrator EXECUTE.
+
+On-demand backup ID `1797061675110` completed SUCCESSFUL from
+`2026-12-12T07:47:55.120Z` to `2026-12-12T07:49:26.335Z`. Restore was not performed
+and remains a separate destructive-operation approval.
+
+Temporary Apply Job definition SHA-256 was
+`5f7ca2ab4b052af1a55925e39db7d19dbe37905b0717d5f6ab5a2580e5d289e5`.
+The one authorized execution `factact-d3j2r2-apply-glhv7`, approval ID
+`PO-D3J2-R2-MIGRATION75-20261212`, returned runner PASS. It moved history from exact
+74 to exact 75 and `BASELINE_74` to `INSTALLED_75`. It did not reapply migrations
+001-074. Read-back confirmed the four Grant Executor functions, fourteen exact
+tenant-scoped policies, two Runtime EXECUTE entries, zero table-level grants, the
+column-level ledger, one Grant ADMIN-only membership, existing business/Identity
+Executor contracts, and zero unwanted PUBLIC/OIDC/Migrator EXECUTE.
+
+Post-Apply execution `factact-d3j2r2-preflight-gx7mh` returned runner PASS with
+75 before and 75 after and exact `INSTALLED_75` no-op state. The Runner's fixed ACL
+ledger performed the independent SELECT-only comparison of function ownership,
+security-definer/search-path attributes, exact policies, table/column privileges,
+Runtime allowlist and role memberships. No manual SQL, repair or ACL correction was
+used.
+
+Both temporary Jobs were deleted and independently confirmed absent. The temporary
+OS Login key, IAP tunnel, VM image and VM files were removed without changing the
+pre-existing SSH keys. The permanent preflight Job, Cloud SQL instance/database,
+Migration Secret version 1, service accounts, private network, Registry image and
+applied Migration 75 remain. The serving Application revision, Traffic, IAP, OAuth,
+Identity, Operator and Grant state were not changed.
+
+## D3-J2-R2 Hosted Grant Approver approval package
+
+The existing Hosted bootstrap candidate remains the only proposed registration path.
+Before a later execution, an approval record must fix the Hosted target, immutable
+bootstrap asset, existing tenant/Operator/Identity, approval ID and fresh Google proof.
+The proof must be within ten minutes and its issuer, subject and email must exactly match
+the existing ACTIVE login-default Identity and ACTIVE Operator. The execution must use
+one connection and one transaction, an advisory lock, exact temporary tenant policies,
+atomic approver/audit insertion, rollback on every failure and post-transaction policy
+cleanup read-back. Exact replay is idempotent; stale proof, mismatch, second approver,
+unexpected pre-existing receipt or changed Identity fails closed.
+
+Registration must not create or modify an Operator, Identity, Role, Authority, Scoped
+Grant or management receipt. Credentials and personal identifiers must not be written
+to logs or evidence. Registration and any later Grant issuance remain separate approval
+gates.
