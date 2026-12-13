@@ -16,6 +16,16 @@ export type HostedAdditionalOperatorResult='CREATED'|'EXISTS';
 const policy='hosted_additional_operator_bootstrap';
 const tables=['tenants','operators','operator_roles','audit_events'] as const;
 
+function validateProof(a:HostedAdditionalOperatorApproval,proofInput:unknown,now:number){
+  const proof=proofSchema.parse(proofInput),age=now-Date.parse(proof.verifiedAt);
+  if(age<0||age>10*60*1000)throw new Error('Fresh verified Google identity proof required');
+  if(proof.issuer!==a.issuer||proof.subject!==a.subject)
+    throw new Error('Verified Google identity does not match the approved issuer/subject');
+  if(proof.verifiedEmail.toLowerCase()!==a.operatorEmail.toLowerCase())
+    throw new Error('Verified Google email does not match the approved Operator email');
+  return proof;
+}
+
 async function policies(client:PoolClient,tenant:string,create:boolean){
   if(create){
     const current=await client.query('select 1 from pg_policies where schemaname=\'factact\' and policyname=$1',[policy]);
@@ -28,7 +38,9 @@ async function policies(client:PoolClient,tenant:string,create:boolean){
 
 async function state(client:PoolClient,a:HostedAdditionalOperatorApproval){
   const tenant=await client.query('select status from factact.tenants where id=$1',[a.tenantId]);
-  const approver=await client.query(`select o.status from factact.operators o
+  const approver=await client.query(`select o.id operator_id,o.tenant_id,o.status operator_status,
+      i.issuer,i.subject,i.status identity_status,i.is_login_default,ga.status approver_status
+    from factact.operators o
     join factact_private.operator_identities i on i.tenant_id=o.tenant_id and i.operator_id=o.id and i.status='ACTIVE'
     join factact_private.scoped_grant_approvers ga on ga.issuer=i.issuer and ga.subject=i.subject and ga.status='ACTIVE'
     where o.tenant_id=$1 and o.id=$2`,[a.tenantId,a.approvedByOperatorId]);
@@ -43,40 +55,43 @@ async function state(client:PoolClient,a:HostedAdditionalOperatorApproval){
     [a.tenantId,a.approvalId]);
   return {tenant,approver,operator,roles,identity,audit};
 }
+function approverValid(row:Record<string,unknown>|undefined,a:HostedAdditionalOperatorApproval){
+  return row?.operator_id===a.approvedByOperatorId&&row.tenant_id===a.tenantId&&row.operator_status==='ACTIVE'&&
+    row.identity_status==='ACTIVE'&&row.is_login_default===true&&row.approver_status==='ACTIVE';
+}
 function exact(s:Awaited<ReturnType<typeof state>>,a:HostedAdditionalOperatorApproval){
   const o=s.operator.rows[0],i=s.identity.rows[0],e=s.audit.rows[0],m=e?.metadata_json;
+  const approver=s.approver.rows[0];
   return s.tenant.rowCount===1&&s.tenant.rows[0].status==='ACTIVE'&&s.approver.rowCount===1&&
+    approverValid(approver,a)&&
     s.operator.rowCount===1&&o.tenant_id===a.tenantId&&o.email===a.operatorEmail&&o.display_name===a.operatorDisplayName&&
     o.status==='ACTIVE'&&o.read_authority_mode==='SCOPED'&&o.request_portal_only===a.requestPortalOnly&&
     s.roles.rowCount===0&&s.identity.rowCount===1&&i.issuer===a.issuer&&i.subject===a.subject&&
     i.tenant_id===a.tenantId&&i.operator_id===a.operatorId&&i.status==='ACTIVE'&&i.is_login_default===true&&
     s.audit.rowCount===1&&e.aggregate_id===a.operatorId&&e.actor_operator_id===a.approvedByOperatorId&&
     m?.approvalId===a.approvalId&&m?.source==='verified-google-oidc'&&m?.readAuthorityMode==='SCOPED'&&
-    m?.requestPortalOnly===a.requestPortalOnly;
+    m?.requestPortalOnly===a.requestPortalOnly&&Array.isArray(m?.roles)&&m.roles.length===0;
 }
 
 export async function bootstrapHostedAdditionalOperator(pool:Pool,approvalInput:unknown,proofInput:unknown,
-  options:{now?:number;injectFailure?:boolean}={}):Promise<HostedAdditionalOperatorResult>{
+  options:{now?:number;nowAfterLock?:number;injectFailure?:boolean}={}):Promise<HostedAdditionalOperatorResult>{
   const a=approvalSchema.parse(approvalInput);
-  const proof=proofSchema.parse(proofInput),now=options.now??Date.now(),age=now-Date.parse(proof.verifiedAt);
-  if(age<0||age>10*60*1000)throw new Error('Fresh verified Google identity proof required');
-  if(proof.issuer!==a.issuer||proof.subject!==a.subject)
-    throw new Error('Verified Google identity does not match the approved issuer/subject');
-  if(proof.verifiedEmail.toLowerCase()!==a.operatorEmail.toLowerCase())
-    throw new Error('Verified Google email does not match the approved Operator email');
+  validateProof(a,proofInput,options.now??Date.now());
   const client=await pool.connect();
   try{
     await client.query('begin');
     if((await client.query<{current_user:string}>('select current_user')).rows[0]?.current_user!=='factact_migrator')
       throw new Error('Additional Operator bootstrap requires the Migration Principal');
     await client.query("select pg_advisory_xact_lock(hashtextextended('factact:hosted-additional-operator-bootstrap',0))");
+    validateProof(a,proofInput,options.nowAfterLock??Date.now());
     await policies(client,a.tenantId,true);
     const current=await state(client,a);
     if(current.operator.rowCount||current.roles.rowCount||current.identity.rowCount||current.audit.rowCount){
       if(!exact(current,a))throw new Error('Existing additional Operator registration is partial or different');
       await policies(client,a.tenantId,false);await client.query('commit');return 'EXISTS';
     }
-    if(current.tenant.rowCount!==1||current.tenant.rows[0].status!=='ACTIVE'||current.approver.rowCount!==1)
+    if(current.tenant.rowCount!==1||current.tenant.rows[0].status!=='ACTIVE'||current.approver.rowCount!==1||
+      !approverValid(current.approver.rows[0],a))
       throw new Error('Existing ACTIVE Tenant and registered Product Owner approver are required');
     await client.query(`insert into factact.operators
       (id,tenant_id,email,display_name,status,read_authority_mode,request_portal_only)

@@ -9,11 +9,11 @@ const approval={approvalId:'PO-D4B1-RECEPTION',tenantId:ids.tenant,operatorId:op
  subject:'synthetic-d4b-reception',approvedByOperatorId:ids.operator};
 const proof={issuer:approval.issuer,subject:approval.subject,verifiedEmail:approval.operatorEmail,verifiedAt:new Date(now).toISOString()};
 let db:Awaited<ReturnType<typeof testDatabase>>;
-const run=(a:unknown=approval,p:unknown=proof,fail=false)=>bootstrapHostedAdditionalOperator(db.migrator,a,p,{now,injectFailure:fail});
+const run=(a:unknown=approval,p:unknown=proof,fail=false)=>bootstrapHostedAdditionalOperator(db.migrator,a,p,{now,nowAfterLock:now,injectFailure:fail});
 beforeAll(async()=>{
  db=await testDatabase({migrationAsNonSuperuser:true});
  await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,status,is_login_default)
-   values('https://accounts.google.com','synthetic-owner',$1,$2,'ACTIVE',false) on conflict do nothing`,[ids.tenant,ids.operator]);
+   values('https://accounts.google.com','synthetic-owner',$1,$2,'ACTIVE',true) on conflict do nothing`,[ids.tenant,ids.operator]);
  await db.admin.query(`insert into factact_private.scoped_grant_approvers(issuer,subject,approved_email,status)
    values('https://accounts.google.com','synthetic-owner','yoshihisa.hagisaka@atlib.jp','ACTIVE')`,[]);
 },120_000);
@@ -43,5 +43,13 @@ describe('Hosted additional Operator bootstrap',()=>{
   await db.admin.query("update factact_private.scoped_grant_approvers set status='ACTIVE',revoked_at=null");
   await expect(run(a,p,true)).rejects.toThrow();
   expect((await db.admin.query('select 1 from factact.operators where id=$1',[a.operatorId])).rowCount).toBe(0);
+ });
+ it('rechecks proof freshness after acquiring the advisory lock and writes nothing when it expired',async()=>{
+  const a={...approval,approvalId:'PO-D4B2-LOCK-EXPIRY',operatorId:'d4b00000-0000-4000-8000-000000000405',
+   operatorEmail:'lock-expiry@example.invalid',subject:'synthetic-d4b-lock-expiry'};
+  const p={...proof,subject:a.subject,verifiedEmail:a.operatorEmail};
+  await expect(bootstrapHostedAdditionalOperator(db.migrator,a,p,{now,nowAfterLock:now+700_000})).rejects.toThrow('Fresh');
+  expect((await db.admin.query('select 1 from factact.operators where id=$1',[a.operatorId])).rowCount).toBe(0);
+  expect((await db.admin.query("select 1 from pg_policies where policyname='hosted_additional_operator_bootstrap'")).rowCount).toBe(0);
  });
 });
