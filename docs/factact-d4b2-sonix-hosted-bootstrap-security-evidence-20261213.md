@@ -47,6 +47,36 @@ and accepts an exact replay only when the zero-role audit contract also matches.
 - Build: PASS as the Browser suite prerequisite.
 - `git diff --check`: PASS before commit.
 
+The reviewed code commit is `57ae17e2db967ea9cb69c1b869121a30aa3a2436`, tree
+`d31ba95d54285e972fc2d37dc4b2a9c597cdf9b0`.
+
+## Completed image security gate
+
+The completed image was built from the reviewed code commit on the existing
+`atlib-test-runner`; no Windows Docker/Trivy installation, Cloud Build, registry push, Hosted
+credential, or Hosted database was used. The fixed base and Cloud SQL Auth Proxy digests were
+unchanged.
+
+- Local OCI index: `sha256:288f7332bae0d1ed30d9e3f8f49aff426e4b915dd6e9227108ca5a5b1fd6c2c7`
+- linux/amd64 manifest: `sha256:e33b89ece70671c4293047895c940fdc93d15798e1a748c8fe69f534939cdebd`
+- Config: `sha256:6fd7bbaf90d77b0cfd5a520599c968c33b121ede5ea520917d373f6f8b245ffb`
+- Node.js: `24.23.0`; UID/GID: `65532:65532`; entrypoint: `node /app/bootstrap.mjs`
+- Unapproved startup: rejected before any connection.
+- Config environment contains only PATH, Node/Yarn versions, NODE_ENV, and HOME; no credential
+  or database URL is embedded. Image inspect SHA-256 is
+  `6215ed2fbe880e6f76e62f99c69c15d90ea0b667a3f0672777d519ec48096405`; image history
+  SHA-256 is `08bdf93a0d6dc0396591da293dc977a6be2288ecc29ab99801eb499bdffd639c`.
+- CycloneDX: 227 components; SHA-256
+  `97fcc10340a761c89a7f7adcc0c5027cd20ae7406d3f182072ecc1d00580238b`.
+- Trivy 0.76.2 with the database refreshed at scan time: CRITICAL 0 / HIGH 0; JSON SHA-256
+  `07864e2a661715ee236ed8db8ea57c1301f842f5a32ac5511aaced8380040de9`.
+- Production npm audit: 0 vulnerabilities.
+
+The non-superuser PostgreSQL 17 behavior was exercised by the completed TypeScript assets in the
+523-test DB/Golden suite. The image's runtime identity, entrypoint, fixed target gate, manifest
+gate, and unapproved-start rejection were exercised from the completed image. A real Hosted
+connection was intentionally not used, and no Hosted write occurred.
+
 The first silent full DB run was interrupted after the PostgreSQL child had exited but Vitest
 did not emit its completion summary. The unchanged test command was rerun with the verbose
 reporter only; it completed normally with 523/523 PASS. No test condition was weakened.
