@@ -31,7 +31,7 @@ Receptionは`request_portal_only=false`、外部回答者は既存D1契約どお
 
 `scripts/hosted-sonix-synthetic-prerequisites.ts` はD4-B固定manifestだけを登録する。
 
-- Organization A/B/Partner: 3
+- Organization A/B/Partner/Provider: 4
 - Caller Person A/B: 2
 - Service: 1
 - Contract Profile: 1
@@ -44,9 +44,11 @@ Receptionは`request_portal_only=false`、外部回答者は既存D1契約どお
 
 `scripts/hosted-sonix-bootstrap.ts` と固定Digestの `scripts/hosted-sonix-bootstrap.Dockerfile` が、対象Project/Instance/Database、Migration 75、FORCE RLS 57、非SUPERUSER Migration Principalを実行前にread-backする。デフォルトでは承認フラグなしに実行できない。
 
-## 4. Authority残差の確定
+Serviceの契約OrganizationはPartner、Service Request channelのProviderはProvider、PartnerはPartnerとする。Caller PersonとOrganization RecipientはCustomer A/Bだけに関連付ける。
 
-既存D1 Browser統合受入とK2 Knowledge受入を正本として、業務用Grantは7件のまま次の最小権限とする。
+## 4. Authority残差（未確定）
+
+以下は過去のD4-B1検討案であり、業務用7 Grantは承認確定済みではない。SERVICE単位の受付権限を含むAuthority再整理が完了するまで発行を禁止する。
 
 | Actor | Scope | Object | Operations |
 | --- | --- | --- | --- |
@@ -87,7 +89,7 @@ D4-B Hosted初回受入では次を分離する。
 6. Product Ownerの新規Verified SessionからRecipient A限定SUPPORT READ Grant 1件を正規APIで発行する。
 7. Customer Aの非空結果、Customer B拒否、Lifecycle Audit、Human Approval Audit、Management Receipt、冪等性を確認する。
 8. 正規APIで取消し、取消直後のCustomer A拒否を確認する。
-9. 初回PASS後に限り、上記7 Grantの業務受入へ進む。
+9. 初回PASS後も上記7 Grantへ自動進行せず、Authority再整理と別途承認を待つ。
 
 固定初回Grant request IDは既存D4-B packageの`d4b...0701`、取消は`d4b...0702`を使用する。Grant発行・取消を直接SQLで行わない。
 

@@ -4,6 +4,8 @@
 >
 > Read this document before proposing architecture or implementation changes. Then read the referenced canonical specifications.
 
+Common service operating context: [FACTACT Common Service Operating Context Decision](./factact-common-service-operating-context-decision-20261213.md)
+
 ---
 
 # 1. Product Identity

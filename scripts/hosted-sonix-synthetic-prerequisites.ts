@@ -6,25 +6,27 @@ const uuid=z.uuid();
 const manifestSchema=z.object({
   phaseAApprovalId:z.string().trim().min(1).max(200),phaseBApprovalId:z.string().trim().min(1).max(200),
   tenantId:uuid,approvedByOperatorId:uuid,receptionOperatorId:uuid,partnerOperatorId:uuid,
-  organizations:z.array(z.object({id:uuid,name:z.string().min(1),kind:z.enum(['CUSTOMER_A','CUSTOMER_B','PARTNER'])}).strict()).length(3),
+  organizations:z.array(z.object({id:uuid,name:z.string().min(1),kind:z.enum(['CUSTOMER_A','CUSTOMER_B','PARTNER','PROVIDER'])}).strict()).length(4),
   people:z.array(z.object({id:uuid,organizationId:uuid,displayName:z.string().min(1)}).strict()).length(2),
   service:z.object({id:uuid,organizationId:uuid,name:z.string().min(1)}).strict(),
   contract:z.object({id:uuid,effectiveFrom:z.iso.datetime()}).strict(),
   recipients:z.array(z.object({id:uuid,organizationId:uuid}).strict()).length(2),
 }).strict().superRefine((m,context)=>{
-  const byKind=(kind:'CUSTOMER_A'|'CUSTOMER_B'|'PARTNER')=>m.organizations.filter(x=>x.kind===kind);
-  for(const kind of ['CUSTOMER_A','CUSTOMER_B','PARTNER'] as const)
+  const byKind=(kind:'CUSTOMER_A'|'CUSTOMER_B'|'PARTNER'|'PROVIDER')=>m.organizations.filter(x=>x.kind===kind);
+  for(const kind of ['CUSTOMER_A','CUSTOMER_B','PARTNER','PROVIDER'] as const)
     if(byKind(kind).length!==1)context.addIssue({code:'custom',path:['organizations'],message:`Exactly one ${kind} is required`});
-  if(new Set(m.organizations.map(x=>x.id)).size!==3||new Set(m.people.map(x=>x.id)).size!==2||
+  if(new Set(m.organizations.map(x=>x.id)).size!==4||new Set(m.people.map(x=>x.id)).size!==2||
     new Set(m.recipients.map(x=>x.id)).size!==2)
     context.addIssue({code:'custom',path:[],message:'Synthetic manifest IDs must be unique within each object kind'});
   const orgIds=new Set(m.organizations.map(x=>x.id));
   if(!orgIds.has(m.service.organizationId)||m.people.some(x=>!orgIds.has(x.organizationId))||m.recipients.some(x=>!orgIds.has(x.organizationId)))
     context.addIssue({code:'custom',path:[],message:'Synthetic manifest relations must reference fixed Organizations'});
-  if(m.service.organizationId!==byKind('CUSTOMER_A')[0]?.id)
-    context.addIssue({code:'custom',path:['service','organizationId'],message:'Customer A must be the provider Organization'});
+  if(m.service.organizationId!==byKind('PARTNER')[0]?.id)
+    context.addIssue({code:'custom',path:['service','organizationId'],message:'Partner must be the Service contract Organization'});
+  const recipientOrganizationIds=new Set([byKind('CUSTOMER_A')[0]?.id,byKind('CUSTOMER_B')[0]?.id]);
   if(new Set(m.people.map(x=>x.organizationId)).size!==2||new Set(m.recipients.map(x=>x.organizationId)).size!==2||
-    m.people.some(x=>x.organizationId===byKind('PARTNER')[0]?.id)||m.recipients.some(x=>x.organizationId===byKind('PARTNER')[0]?.id))
+    m.people.some(x=>!recipientOrganizationIds.has(x.organizationId))||
+    m.recipients.some(x=>!recipientOrganizationIds.has(x.organizationId)))
     context.addIssue({code:'custom',path:[],message:'Callers and Recipients must map exactly to Customer A and B'});
   const all=[...m.organizations.map(x=>x.id),...m.people.map(x=>x.id),m.service.id,m.contract.id,...m.recipients.map(x=>x.id),
     m.receptionOperatorId,m.partnerOperatorId,m.approvedByOperatorId];
@@ -47,7 +49,7 @@ function canonical(value:unknown):string{
   return JSON.stringify(value);
 }
 function fixedOrganizations(m:HostedSonixPrerequisiteManifest){
-  return {provider:m.organizations.find(x=>x.kind==='CUSTOMER_A')!,customerB:m.organizations.find(x=>x.kind==='CUSTOMER_B')!,
+  return {provider:m.organizations.find(x=>x.kind==='PROVIDER')!,customerB:m.organizations.find(x=>x.kind==='CUSTOMER_B')!,
     partner:m.organizations.find(x=>x.kind==='PARTNER')!};
 }
 function auditMetadata(m:HostedSonixPrerequisiteManifest,phase:Phase){

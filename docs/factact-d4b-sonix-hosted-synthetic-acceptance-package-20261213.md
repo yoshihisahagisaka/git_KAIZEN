@@ -28,6 +28,7 @@ Cloud Run IAP resourceの`roles/iap.httpsResourceAccessor`許可memberは現在1
 | Customer A Organization | `d4b00000-0000-4000-8000-000000000101` | 1 | `SONIX-D4B-CUSTOMER-A` |
 | Customer B Organization | `d4b00000-0000-4000-8000-000000000102` | 1 | `SONIX-D4B-CUSTOMER-B` |
 | Partner Organization | `d4b00000-0000-4000-8000-000000000103` | 1 | `SONIX-D4B-PARTNER` |
+| Provider Organization | `d4b00000-0000-4000-8000-000000000104` | 1 | `SONIX-D4B-PROVIDER` |
 | Customer A Caller Person | `d4b00000-0000-4000-8000-000000000201` | 1 | `SONIX-D4B-CALLER-A` |
 | Customer B Caller Person | `d4b00000-0000-4000-8000-000000000202` | 1 | `SONIX-D4B-CALLER-B` |
 | Service | `d4b00000-0000-4000-8000-000000000301` | 1 | `SONIX-D4B-SERVICE` |
@@ -38,7 +39,7 @@ Cloud Run IAP resourceの`roles/iap.httpsResourceAccessor`許可memberは現在1
 | External responder Operator | `d4b00000-0000-4000-8000-000000000403` | 1 | `SONIX-D4B-PARTNER-RESPONDER` |
 | No-authority Operator | `d4b00000-0000-4000-8000-000000000404` | 1 | `SONIX-D4B-NO-AUTHORITY` |
 | Isolated Tenant / Actor | `d4b00000-0000-4000-8000-000000000501` / `d4b00000-0000-4000-8000-000000000502` | 1+1 | Cross-tenant deny only |
-| Service Request channel | natural composite key | 1 | atLIB provider → synthetic partner |
+| Service Request channel | natural composite key | 1 | synthetic provider → synthetic partner |
 | Service Request participants | natural composite keys | 2 | provider / partner |
 | Procedure page request ID | `d4b00000-0000-4000-8000-000000000601` | 1 | PUBLISHED procedure |
 | FAQ page request ID | `d4b00000-0000-4000-8000-000000000602` | 1 | DRAFT FAQ |
@@ -46,7 +47,9 @@ Cloud Run IAP resourceの`roles/iap.httpsResourceAccessor`許可memberは現在1
 問い合わせ、Work、Response、Service Request、Knowledge Candidate等の業務IDは正規Commandが生成する。
 実電話番号は使わず、CTIは予約済み合成番号と`synthetic` sourceだけを使用する。
 
-初期前提データの最大新規件数は、Tenant 1、Organization 3、Person 2、Service 1、Contract 1、
+Serviceの契約OrganizationはPartner (`...0103`) とする。Service Request channelのProviderはProvider (`...0104`)、PartnerはPartner (`...0103`) とする。CallerとRecipientはCustomer A/B (`...0101` / `...0102`) のみに関連付ける。
+
+初期前提データの最大新規件数は、Tenant 1、Organization 4、Person 2、Service 1、Contract 1、
 Recipient 2、Operator 5、Identity 5、Service Request channel 1、participant 2である。
 Procedure/FAQ以降は正規Commandで記録する。
 
@@ -85,8 +88,7 @@ Procedure/FAQ以降は正規Commandで記録する。
 | No-authority | - | - | none | none | 0 |
 | Cross-tenant | its own Tenant only | - | none in atLIB | none | 0 |
 
-Knowledge Queryの現行契約はService scopeであるため、Knowledgeだけは`SERVICE`とする。
-他3 object_kindを単一Grantで代替しない。通常業務用Grantは合計7件。
+上表は過去のD4-B検討案であり、業務用7 Grantは承認確定済みではない。SERVICE単位の受付権限を含むAuthority再整理が完了するまで発行を禁止する。
 
 External responderは`service_request_participants`のPARTNERとして`can_create/read/respond=true`、
 ReceptionはPROVIDERとして同権限を持つ。Service Request参加権限をScoped Grantと混同しない。
@@ -94,7 +96,7 @@ Product OwnerはGrant Approverのままで、業務Grantを付与しない。
 
 ## 5. 初回Grant実受入
 
-業務用7件の前に、ReceptionへCustomer A限定SUPPORT Grantを1件だけ発行する。
+後続業務Grantとは分離して、ReceptionへCustomer A限定SUPPORT Grantを1件だけ発行する計画である。
 
 - issue requestId: `d4b00000-0000-4000-8000-000000000701`
 - scope: `SERVICE_RECIPIENT` / Recipient A
@@ -106,7 +108,7 @@ Product OwnerはGrant Approverのままで、業務Grantを付与しない。
 
 同じVerified Session・Origin・CSRF境界で、同一issue再送の同一ID、異payloadの409、
 Lifecycle Audit、Human Approval Audit、Management Receipt、Customer B拒否、取消直後拒否を確認する。
-直接SQLによるGrant発行・取消は行わない。PASS後にのみ業務用7件を正規APIで発行する。
+直接SQLによるGrant発行・取消は行わない。初回受入がPASSしても、Authority再整理と別途承認が完了するまで業務用7件を発行しない。
 
 ## 6. 投入方法とTransaction境界
 
@@ -171,7 +173,7 @@ Windows管理者が上記2ファイルだけに対して所有権/Full Control�
 - Googleテストアカウント5件の本人確認・Operator/Identity登録
 - IAP accessorを上記5件だけ追加するIAM差分
 - 初期前提データ限定Bootstrapの実装・固定・隔離受入・Hosted 1回実行
-- 初回Grant発行/取消、業務用Grant 7件の発行/全取消
+- 初回Grant発行/取消。業務用7 GrantはAuthority再整理と別途承認が完了するまで発行対象外
 - 非公開HostedでのD1相当シナリオ1回
 - 合成Operator/Identity停止の正規手順
 - 証跡read-backと一時資産回収
