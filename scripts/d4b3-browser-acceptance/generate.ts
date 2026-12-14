@@ -3,14 +3,14 @@ import {readFile,writeFile,lstat} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {buildD4B3GrantPlan} from '../d4b3-grant-plan.js';
+import {buildD4B3R5GrantPlan} from '../d4b3r5-grant-plan.js';
 
 async function main(){
   const args=process.argv.slice(2);
   if(args.length!==2||!args[0]||!args[1])throw new Error('FIX_APPROVED_WINDOW_FIRST');
   const [from,until]=args as [string,string];
-  const plan=buildD4B3GrantPlan(from,until);
-  const out=resolve(process.cwd(),'.env.d4b3-browser-acceptance');
+  const plan=buildD4B3R5GrantPlan(from,until);
+  const out=resolve(process.cwd(),'.env.d4b3r5-browser-acceptance');
   const stat=await lstat(out);
   if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error('PROTECTED_DIRECTORY_REQUIRED');
   const template=await readFile(fileURLToPath(new URL('./browser-template.js',import.meta.url)),'utf8');

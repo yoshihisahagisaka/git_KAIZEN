@@ -6,6 +6,8 @@ import {pathToFileURL} from 'node:url';
 import {Pool} from 'pg';
 import migrationManifest from './cloud-sql-migration-manifest.json';
 import {bootstrapHostedAdditionalOperator} from './hosted-additional-operator-bootstrap.js';
+import {correctD4B3Contract} from './d4b3r5-contract-correction.js';
+import {r5Approval} from './d4b3r5-contract-config.js';
 import {bootstrapHostedSonixPrerequisitesPhaseA,bootstrapHostedSonixPrerequisitesPhaseB} from './hosted-sonix-synthetic-prerequisites.js';
 
 const fixedTarget={project:'pj-factact',projectNumber:'778611433109',instance:'factact-staging-pg17',
@@ -62,8 +64,9 @@ export async function verifyHostedSonixBootstrapTarget(pool:Pool,env:NodeJS.Proc
 async function main(){
   if(process.env.D4B_BOOTSTRAP_APPROVED!=='true')throw new Error('Explicit D4-B bootstrap approval is required');
   const mode=process.env.D4B_BOOTSTRAP_MODE;
-  if(mode!=='additional-operator'&&mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b')
+  if(mode!=='additional-operator'&&mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b'&&mode!=='contract-preflight-r5'&&mode!=='contract-correction-r5'&&mode!=='contract-readback-r5')
     throw new Error('D4-B bootstrap mode is invalid');
+  if(mode.startsWith('contract-')&&process.env.D4B_R5_CONTRACT_APPROVAL_ID!==r5Approval)throw Error('Explicit R5 contract approval required');
   const rawUrl=process.env.MIGRATION_DATABASE_URL,password=process.env.MIGRATION_DATABASE_PASSWORD;
   const connection=process.env.HOSTED_INSTANCE_CONNECTION_NAME;
   if(!rawUrl||!password||!connection)throw new Error('D4-B bootstrap connection inputs are missing');
@@ -73,7 +76,10 @@ async function main(){
     database:decodeURIComponent(url.pathname.slice(1)),password,ssl:false,max:1,application_name:'factact_d4b_bootstrap'});
   try{
     await waitForProxy(Number(url.port),proxy);await verifyHostedSonixBootstrapTarget(pool,process.env);
-    if(mode==='additional-operator'){
+    if(mode==='contract-preflight-r5'||mode==='contract-correction-r5'||mode==='contract-readback-r5'){
+      const operation=mode==='contract-preflight-r5'?'preflight':mode==='contract-correction-r5'?'apply':'readback';
+      console.log('D4-B3-R5 '+await correctD4B3Contract(pool,operation));
+    }else if(mode==='additional-operator'){
       const approval=process.env.D4B_OPERATOR_APPROVAL_FILE,proof=process.env.D4B_IDENTITY_PROOF_FILE;
       if(!approval||!proof)throw new Error('D4-B Operator approval/proof inputs are missing');
       console.log(`D4-B additional Operator bootstrap: ${await bootstrapHostedAdditionalOperator(pool,

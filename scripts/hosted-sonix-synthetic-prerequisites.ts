@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import type {Pool,PoolClient} from 'pg';
 import {z} from 'zod';
+import {sonixSyntheticContract} from './d4b3r5-contract-config.js';
 
 const uuid=z.uuid();
 const manifestSchema=z.object({
@@ -103,13 +104,13 @@ function receptionValid(row:Record<string,unknown>|undefined,m:HostedSonixPrereq
   return row?.id===m.receptionOperatorId&&row.status==='ACTIVE'&&row.read_authority_mode==='SCOPED'&&row.request_portal_only===false;
 }
 function phaseAExact(s:Awaited<ReturnType<typeof phaseAState>>,m:HostedSonixPrerequisiteManifest){
-  const config={support:{enabled:true,executeRoles:['OPERATOR']},syntheticAcceptance:'D4-B'},e=s.audit.rows[0];
+  const config=sonixSyntheticContract(),e=s.audit.rows[0];
   return commonValid(s,m)&&s.reception.rowCount===1&&receptionValid(s.reception.rows[0],m)&&
     JSON.stringify(s.organizations.rows)===JSON.stringify(sorted(m.organizations.map(x=>({id:x.id,name:x.name,status:'ACTIVE'}))))&&
     JSON.stringify(s.people.rows)===JSON.stringify(sorted(m.people.map(x=>({id:x.id,organization_id:x.organizationId,display_name:x.displayName,lifecycle_status:'ACTIVE'}))))&&
     s.service.rowCount===1&&Object.entries({id:m.service.id,organization_id:m.service.organizationId,service_model_code:'JOSYS_KAIZEN',name:m.service.name,status:'ACTIVE'}).every(([k,v])=>s.service.rows[0][k]===v)&&
     s.contract.rowCount===1&&s.contract.rows[0].id===m.contract.id&&s.contract.rows[0].service_id===m.service.id&&s.contract.rows[0].version===1&&s.contract.rows[0].status==='ACTIVE'&&
-    new Date(s.contract.rows[0].effective_from).toISOString()===m.contract.effectiveFrom&&JSON.stringify(s.contract.rows[0].configuration_json)===JSON.stringify(config)&&
+    new Date(s.contract.rows[0].effective_from).toISOString()===m.contract.effectiveFrom&&canonical(s.contract.rows[0].configuration_json)===canonical(config)&&
     JSON.stringify(s.recipients.rows)===JSON.stringify(sorted(m.recipients.map(x=>({id:x.id,service_id:m.service.id,recipient_type:'ORGANIZATION',recipient_organization_id:x.organizationId,status:'ACTIVE'}))))&&
     s.audit.rowCount===1&&e.aggregate_id===m.service.id&&e.actor_operator_id===m.approvedByOperatorId&&canonical(e.metadata_json)===canonical(auditMetadata(m,'A'));
 }
@@ -156,7 +157,7 @@ async function executePhase(pool:Pool,input:unknown,phase:Phase,options:{injectF
       for(const o of m.organizations)await c.query("insert into factact.organizations(id,tenant_id,name,status) values($1,$2,$3,'ACTIVE')",[o.id,m.tenantId,o.name]);
       for(const p of m.people)await c.query("insert into factact.people(id,tenant_id,organization_id,display_name,lifecycle_status) values($1,$2,$3,$4,'ACTIVE')",[p.id,m.tenantId,p.organizationId,p.displayName]);
       await c.query("insert into factact.services(id,tenant_id,organization_id,service_model_code,name,status) values($1,$2,$3,'JOSYS_KAIZEN',$4,'ACTIVE')",[m.service.id,m.tenantId,m.service.organizationId,m.service.name]);
-      const config={support:{enabled:true,executeRoles:['OPERATOR']},syntheticAcceptance:'D4-B'};
+      const config=sonixSyntheticContract();
       await c.query("insert into factact.contract_profiles(id,tenant_id,service_id,version,effective_from,status,configuration_json) values($1,$2,$3,1,$4,'ACTIVE',$5)",[m.contract.id,m.tenantId,m.service.id,m.contract.effectiveFrom,config]);
       for(const r of m.recipients)await c.query("insert into factact.service_recipients(id,tenant_id,service_id,recipient_type,recipient_organization_id,status) values($1,$2,$3,'ORGANIZATION',$4,'ACTIVE')",[r.id,m.tenantId,m.service.id,r.organizationId]);
       await c.query(`insert into factact.audit_events(id,tenant_id,aggregate_type,aggregate_id,event_type,actor_operator_id,metadata_json)

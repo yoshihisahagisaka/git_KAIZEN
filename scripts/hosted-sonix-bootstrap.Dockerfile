@@ -5,7 +5,9 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/application/package.json packages/application/package.json
 RUN npm ci
-COPY scripts/cloud-sql-migration-manifest.json scripts/hosted-additional-operator-bootstrap.ts scripts/hosted-sonix-synthetic-prerequisites.ts scripts/hosted-sonix-bootstrap.ts ./scripts/
+COPY scripts/cloud-sql-migration-manifest.json scripts/hosted-additional-operator-bootstrap.ts scripts/hosted-sonix-synthetic-prerequisites.ts scripts/hosted-sonix-bootstrap.ts scripts/d4b3r5-contract-config.ts scripts/d4b3r5-contract-correction.ts ./scripts/
+COPY apps/web/src/server/persistence/join-repository.ts apps/web/src/server/persistence/database.ts ./apps/web/src/server/persistence/
+COPY packages/domain/src/join.ts ./packages/domain/src/
 RUN ./node_modules/.bin/esbuild scripts/hosted-sonix-bootstrap.ts --bundle --platform=node --packages=external --format=esm --target=node24 --outfile=/build/bootstrap.mjs
 
 FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:66c84ac0dbbe2bb75fd0c7fcd28af52c0de2eadf7ae94fa37e9e7f17d75d6098 AS proxy
