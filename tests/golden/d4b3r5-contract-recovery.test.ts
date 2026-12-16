@@ -16,6 +16,7 @@ import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
 import {createApp} from '../../apps/web/src/server/app.js';
 import {bootstrapHostedSonixPrerequisitesPhaseA} from '../../scripts/hosted-sonix-synthetic-prerequisites.js';
 import {correctD4B3Contract} from '../../scripts/d4b3r5-contract-correction.js';
+import {readD4B3R5BrowserGate} from '../../scripts/d4b3r5-browser-readback.js';
 import {newContract,oldContract,sonixSyntheticContract} from '../../scripts/d4b3r5-contract-config.js';
 import {buildD4B3GrantPlan,d4b3Ids} from '../../scripts/d4b3-grant-plan.js';
 import {buildD4B3R5GrantPlan} from '../../scripts/d4b3r5-grant-plan.js';
@@ -38,7 +39,7 @@ async function count(table:'support_events'|'work'|'scoped_actor_grants'|'servic
  return (await db.admin.query<{n:number}>(`select count(*)::int n from factact.${table} where service_id=$1`,[service])).rows[0]!.n;
 }
 async function rows(){return (await db.admin.query(`select id,version,status,effective_from,effective_to,configuration_json from factact.contract_profiles where service_id=$1 order by version`,[service])).rows;}
-async function noPolicy(){expect((await db.admin.query("select 1 from pg_policies where policyname='hosted_d4b3r5_contract_correction'")).rowCount).toBe(0);}
+async function noPolicy(){expect((await db.admin.query("select 1 from pg_policies where policyname in ('hosted_d4b3r5_contract_correction','hosted_d4b3r5_browser_readback')")).rowCount).toBe(0);}
 beforeAll(async()=>{
  db=await testDatabase({migrationAsNonSuperuser:true});
  await db.admin.query("update factact.tenants set name='atLIB' where id=$1",[ids.tenant]);
@@ -91,8 +92,12 @@ describe('R5 exact historical failure -> version correction -> real SUPPORT API'
   }
   expect(await count('support_events')).toBe(2);expect(await count('work')).toBe(2);
   expect((await db.admin.query('select distinct contract_profile_id from factact.work where service_id=$1',[service])).rows).toEqual([{contract_profile_id:newContract}]);
+  const from=plan.isolation.effectiveFrom,until=plan.isolation.effectiveUntil!;
+  expect(await readD4B3R5BrowserGate(db.migrator,'work',from,until)).toBe('BROWSER_WORK_READY');await noPolicy();
+  await expect(readD4B3R5BrowserGate(db.migrator,'prep-revoked',from,until)).rejects.toThrow('GRANT_SCOPE_OR_STATE_MISMATCH');await noPolicy();
   for(const r of plan.revocations.preparation)await post('owner',`/api/admin/scoped-grants/${r.grantId}/revoke`,r.payload).expect(200);
   expect((await db.admin.query("select 1 from factact.scoped_actor_grants where service_id=$1 and status='ACTIVE'",[service])).rowCount).toBe(0);
+  expect(await readD4B3R5BrowserGate(db.migrator,'prep-revoked',from,until)).toBe('BROWSER_PREP_REVOKED');await noPolicy();
   const issued=await post('owner','/api/admin/scoped-grants',plan.isolation).expect(200);expect(issued.body.data.grantId).toBe(plan.isolation.requestId);
   await post('owner','/api/admin/scoped-grants',plan.isolation).expect(200);
   await post('owner','/api/admin/scoped-grants',{...plan.isolation,reason:plan.isolation.reason+' [synthetic conflict probe]'}).expect(409);
@@ -108,6 +113,7 @@ describe('R5 exact historical failure -> version correction -> real SUPPORT API'
   expect((await db.admin.query('select 1 from factact_private.scoped_grant_management_requests where grant_id in (select id from factact.scoped_actor_grants where service_id=$1)',[service])).rowCount).toBe(14);
   expect((await db.admin.query("select 1 from factact.audit_events where aggregate_type='SCOPED_ACTOR_GRANT' and aggregate_id in (select id from factact.scoped_actor_grants where service_id=$1)",[service])).rowCount).toBe(28);
   expect((await db.admin.query("select 1 from factact.audit_events where aggregate_id=$1 and event_type='HOSTED_D4B3_SYNTHETIC_CONTRACT_CORRECTED'",[service])).rowCount).toBe(1);
+  expect(await readD4B3R5BrowserGate(db.migrator,'final',from,until)).toBe('BROWSER_FINAL_PASS');await noPolicy();
   await noPolicy();
  },120_000);
 });

@@ -5,8 +5,8 @@ COPY apps/web/package.json apps/web/package.json
 COPY packages/domain/package.json packages/domain/package.json
 COPY packages/application/package.json packages/application/package.json
 RUN npm ci
-COPY scripts/cloud-sql-migration-manifest.json scripts/hosted-additional-operator-bootstrap.ts scripts/hosted-sonix-synthetic-prerequisites.ts scripts/hosted-sonix-bootstrap.ts scripts/d4b3r5-contract-config.ts scripts/d4b3r5-contract-correction.ts ./scripts/
-COPY apps/web/src/server/persistence/join-repository.ts apps/web/src/server/persistence/database.ts ./apps/web/src/server/persistence/
+COPY scripts/cloud-sql-migration-manifest.json scripts/hosted-additional-operator-bootstrap.ts scripts/hosted-sonix-synthetic-prerequisites.ts scripts/hosted-sonix-bootstrap.ts scripts/d4b3r5-contract-config.ts scripts/d4b3r5-contract-correction.ts scripts/d4b3r5-browser-readback.ts scripts/d4b3-grant-plan.ts scripts/d4b3r5-grant-plan.ts ./scripts/
+COPY apps/web/src/server/persistence/join-repository.ts apps/web/src/server/persistence/database.ts apps/web/src/server/persistence/scoped-grant-manager.ts ./apps/web/src/server/persistence/
 COPY packages/domain/src/join.ts ./packages/domain/src/
 RUN ./node_modules/.bin/esbuild scripts/hosted-sonix-bootstrap.ts --bundle --platform=node --packages=external --format=esm --target=node24 --outfile=/build/bootstrap.mjs
 
