@@ -10,7 +10,7 @@ COPY apps/web/src/server/persistence/join-repository.ts apps/web/src/server/pers
 COPY packages/domain/src/join.ts ./packages/domain/src/
 RUN ./node_modules/.bin/esbuild scripts/hosted-sonix-bootstrap.ts --bundle --platform=node --packages=external --format=esm --target=node24 --outfile=/build/bootstrap.mjs
 
-FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:66c84ac0dbbe2bb75fd0c7fcd28af52c0de2eadf7ae94fa37e9e7f17d75d6098 AS proxy
+FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:d9ba985eef27edaa08b1d9bb2166837e99e5146490c0601ca4f6bdec22c387df AS proxy
 
 FROM docker.io/library/node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS runner
 ENV NODE_ENV=production HOME=/home/nonroot
