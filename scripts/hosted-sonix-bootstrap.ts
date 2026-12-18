@@ -9,6 +9,7 @@ import {bootstrapHostedAdditionalOperator} from './hosted-additional-operator-bo
 import {correctD4B3Contract} from './d4b3r5-contract-correction.js';
 import {r5Approval} from './d4b3r5-contract-config.js';
 import {readD4B3R5BrowserGate,r5BrowserApproval} from './d4b3r5-browser-readback.js';
+import {r5IsolationResumeApproval,validateR02Window,validateR02PublicKey} from './d4b3r5-grant-plan.js';
 import {bootstrapHostedSonixPrerequisitesPhaseA,bootstrapHostedSonixPrerequisitesPhaseB} from './hosted-sonix-synthetic-prerequisites.js';
 
 const fixedTarget={project:'pj-factact',projectNumber:'778611433109',instance:'factact-staging-pg17',
@@ -66,12 +67,20 @@ async function main(){
   if(process.env.D4B_BOOTSTRAP_APPROVED!=='true')throw new Error('Explicit D4-B bootstrap approval is required');
   const mode=process.env.D4B_BOOTSTRAP_MODE;
   const browserGate=mode==='browser-work-readback-r5'?'work':mode==='browser-prep-revoked-readback-r5'?'prep-revoked':mode==='browser-final-readback-r5'?'final':null;
-  if(mode!=='additional-operator'&&mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b'&&mode!=='contract-preflight-r5'&&mode!=='contract-correction-r5'&&mode!=='contract-readback-r5'&&mode!=='browser-work-readback-r5'&&mode!=='browser-prep-revoked-readback-r5'&&mode!=='browser-final-readback-r5')
+  const resumeGate=mode==='browser-isolation-resume-prepare-r5'?'resume-prepare':mode==='browser-isolation-resume-final-r5'?'resume-final':null;
+  if(mode!=='additional-operator'&&mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b'&&mode!=='contract-preflight-r5'&&mode!=='contract-correction-r5'&&mode!=='contract-readback-r5'&&mode!=='browser-work-readback-r5'&&mode!=='browser-prep-revoked-readback-r5'&&mode!=='browser-final-readback-r5'&&!resumeGate)
     throw new Error('D4-B bootstrap mode is invalid');
   if(mode?.startsWith('contract-')&&process.env.D4B_R5_CONTRACT_APPROVAL_ID!==r5Approval)throw Error('Explicit R5 contract approval required');
   if(browserGate&&process.env.D4B_R5_BROWSER_APPROVAL_ID!==r5BrowserApproval)throw Error('Explicit R5 browser readback approval required');
   const from=process.env.D4B_R5_GRANT_FROM,until=process.env.D4B_R5_GRANT_UNTIL;
   if(browserGate&&(!from||!until))throw Error('Fixed R5 Grant window required');
+  const resumeFrom=process.env.D4B_R5_RESUME_FROM,resumeUntil=process.env.D4B_R5_RESUME_UNTIL,publicKey=process.env.D4B_R5_RESUME_PUBLIC_KEY_B64;
+  if(resumeGate){
+    if(process.env.D4B_R5_ISOLATION_RESUME_APPROVAL_ID!==r5IsolationResumeApproval||!resumeFrom||!resumeUntil)throw Error('Explicit R02 browser resume approval and window required');
+    validateR02Window(resumeFrom,resumeUntil);
+    if(resumeGate==='resume-prepare'){if(!publicKey)throw Error('R02 public key required');validateR02PublicKey(publicKey);}
+    else if(publicKey!==undefined)throw Error('Unexpected R02 public key');
+  }
   const rawUrl=process.env.MIGRATION_DATABASE_URL,password=process.env.MIGRATION_DATABASE_PASSWORD;
   const connection=process.env.HOSTED_INSTANCE_CONNECTION_NAME;
   if(!rawUrl||!password||!connection)throw new Error('D4-B bootstrap connection inputs are missing');
@@ -81,7 +90,9 @@ async function main(){
     database:decodeURIComponent(url.pathname.slice(1)),password,ssl:false,max:1,application_name:'factact_d4b_bootstrap'});
   try{
     await waitForProxy(Number(url.port),proxy);await verifyHostedSonixBootstrapTarget(pool,process.env);
-    if(browserGate){
+    if(resumeGate){
+      console.log('D4-B3-R5 '+await readD4B3R5BrowserGate(pool,resumeGate,resumeFrom!,resumeUntil!,publicKey));
+    }else if(browserGate){
       console.log('D4-B3-R5 '+await readD4B3R5BrowserGate(pool,browserGate,from!,until!));
     }else if(mode==='contract-preflight-r5'||mode==='contract-correction-r5'||mode==='contract-readback-r5'){
       const operation=mode==='contract-preflight-r5'?'preflight':mode==='contract-correction-r5'?'apply':'readback';
@@ -92,6 +103,7 @@ async function main(){
       console.log(`D4-B additional Operator bootstrap: ${await bootstrapHostedAdditionalOperator(pool,
         JSON.parse(await readFile(approval,'utf8')),JSON.parse(await readFile(proof,'utf8')))}`);
     }else{
+      if(mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b')throw new Error('D4-B bootstrap mode is invalid');
       const manifest=process.env.D4B_PREREQUISITE_MANIFEST_FILE;
       if(!manifest)throw new Error('D4-B prerequisite manifest input is missing');
       const input=verifyHostedSonixPrerequisiteManifest(await readFile(manifest,'utf8'),process.env.D4B_PREREQUISITE_MANIFEST_SHA256);

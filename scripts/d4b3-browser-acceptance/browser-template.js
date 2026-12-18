@@ -5,6 +5,7 @@
 (() => {
   'use strict';
   const PLAN = /*__PLAN__*/null;
+  const RESUME = /*__RESUME__*/null;
   const ORIGIN = 'https://factact-private-778611433109.asia-northeast1.run.app';
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const id = n => `d4b00000-0000-4000-8000-00000000${n}`;
@@ -20,6 +21,14 @@
   const sameWindow = (x,p) => x.effectiveFrom===p.isolation.effectiveFrom && x.effectiveUntil===p.isolation.effectiveUntil;
   const current = (p,now=Date.now()) => Number.isFinite(now) && Date.parse(p.isolation.effectiveFrom)<=now && now<Date.parse(p.isolation.effectiveUntil);
   function validatePlan(p) {
+    if(p?.resume===true){
+      const g=p.isolation,r=p.revocations?.isolation;
+      assert(p.preparation?.length===0&&p.revocations?.preparation?.length===0&&g&&r,'INVALID_R02_PLAN');
+      const w=windowOf(p),from=Date.parse(w.effectiveFrom),until=Date.parse(w.effectiveUntil);
+      assert(Number.isFinite(from)&&Number.isFinite(until)&&new Date(from).toISOString()===w.effectiveFrom&&new Date(until).toISOString()===w.effectiveUntil&&until>from&&until-from<=7200000,'INVALID_R02_WINDOW');
+      assert(g.requestId===id('0851')&&g.actorOperatorId===IDS.reception&&g.serviceId===IDS.service&&g.contractProfileId===IDS.contract&&g.objectKind==='SUPPORT'&&exactKeys(g.scope,['kind','serviceRecipientId'])&&g.scope.kind==='SERVICE_RECIPIENT'&&g.scope.serviceRecipientId===IDS.A.recipient&&g.operations?.join(',')==='READ'&&g.reason==='D4-B3 Customer A isolation remaining browser acceptance'&&r.grantId===g.requestId&&r.payload?.requestId===id('0852')&&r.payload.reason==='D4-B3 Customer A isolation remaining browser acceptance ended','R02_SCOPE_MISMATCH');
+      return p;
+    }
     assert(p && Array.isArray(p.preparation) && p.preparation.length===3 && p.isolation && p.revocations?.preparation?.length===3,'INVALID_PLAN');
     const w=windowOf(p),from=Date.parse(w.effectiveFrom),until=Date.parse(w.effectiveUntil);
     assert(Number.isFinite(from)&&Number.isFinite(until)&&until>from&&until-from<=86400000,'INVALID_WINDOW');
@@ -72,9 +81,9 @@
     function denied(r,status,code) { assert(r.status===status&&r.value?.ok===false&&r.value?.error?.code===code,'DENIAL_CONTRACT_MISMATCH'); }
     async function session() {
       const d=ok(await raw('/api/session'),200),o=operatorOf(d);
-      if(bound)assert(bound.id===o.id&&bound.tenantId===o.tenantId,'SESSION_CHANGED');
-      else bound={id:o.id,tenantId:o.tenantId};
       assert(typeof d.csrfToken==='string'&&d.csrfToken.length>0,'CSRF_UNAVAILABLE');
+      if(bound)assert(bound.id===o.id&&bound.tenantId===o.tenantId&&(!p.resume||bound.csrf===d.csrfToken),'SESSION_CHANGED');
+      else bound={id:o.id,tenantId:o.tenantId,...(p.resume?{csrf:d.csrfToken}:{})};
       return {o,csrf:d.csrfToken};
     }
     async function checkRole(role,live=true) {
@@ -140,6 +149,9 @@
       assert(window.location.origin===ORIGIN&&window.isSecureContext&&typeof window.showSaveFilePicker==='function'&&typeof window.showOpenFilePicker==='function'&&!document.getElementById('d4b3-acceptance-panel'),'BROWSER_CONTEXT_DENIED');
       const client=createClient(PLAN,(path,opts)=>fetch(path,opts),()=>window.location.origin);
       const {o}=await client.session();const tenantId=o.tenantId,role=o.id===IDS.reception?'reception':'owner';
+      if(PLAN.resume===true){
+        assert(exactKeys(RESUME,['tenantId','ownerId','workA','workB','from','until'])&&RESUME.tenantId===tenantId&&uuid(RESUME.ownerId)&&RESUME.ownerId!==IDS.reception&&(role==='reception'||o.id===RESUME.ownerId)&&uuid(RESUME.workA)&&uuid(RESUME.workB)&&RESUME.workA!==RESUME.workB&&![RESUME.workA,RESUME.workB].includes(IDS.missing)&&RESUME.from===PLAN.isolation.effectiveFrom&&RESUME.until===PLAN.isolation.effectiveUntil,'R02_HANDOFF_MISMATCH');
+      }else assert(RESUME===null,'UNEXPECTED_R02_HANDOFF');
       panel=document.createElement('section');panel.id='d4b3-acceptance-panel';panel.style.cssText='position:relative;z-index:2147483647;background:white;color:#111;border:2px solid #205b61;padding:16px;margin:8px;font:14px system-ui';
       const heading=document.createElement('h2');heading.textContent='FACTACT D4-B3 合成データ限定受入 — '+(role==='owner'?'承認者候補（DBが最終判定）':'Reception');panel.append(heading);
       const desc=document.createElement('p');desc.textContent=`固定Grant有効期間: ${PLAN.isolation.effectiveFrom} ～ ${PLAN.isolation.effectiveUntil}。実データ使用禁止。異常時はSTOP。画面を再読込しない。`;panel.append(desc);
@@ -149,12 +161,25 @@
       const buttons=[];
       function msg(s){status.textContent=s;}
       function button(label,enabled,action,allowStopped=false){const b=document.createElement('button');b.type='button';b.textContent=label;b.style.cssText='margin:4px;padding:8px;border:1px solid #205b61;background:#f2f7f7;color:#111;cursor:pointer';
-        buttons.push({b,enabled,allowStopped});panel.append(b);b.addEventListener('click',async()=>{if(busy||(!allowStopped&&stopped)||!enabled())return;busy=true;refresh();try{await action();}catch{stopped=true;msg('STOP: 操作未確定またはGate不一致。再実行せずCodexへ報告。成功確認済みGrantの取消のみ可能。');}finally{busy=false;refresh();}});return b;}
+        buttons.push({b,enabled,allowStopped});panel.append(b);b.addEventListener('click',async()=>{if(busy||(!allowStopped&&stopped)||!enabled())return;busy=true;refresh();try{await action();}catch(e){stopped=true;const code=PLAN.resume&&e instanceof Error&&/^[A-Z][A-Z0-9_]{2,60}$/.test(e.message)?e.message:'操作未確定またはGate不一致';msg('STOP: '+code+'。再実行せずCodexへ報告。成功確認済みGrantの取消のみ可能。');}finally{busy=false;refresh();}});return b;}
       function refresh(){for(const x of buttons)x.b.disabled=busy||(!x.allowStopped&&stopped)||!x.enabled();}
       function human(text){assert(window.confirm(text),'HUMAN_CANCELLED');}
       async function save(name,data){const f=await window.showSaveFilePicker({suggestedName:name,types:[{description:'JSON',accept:{'application/json':['.json']}}],excludeAcceptAllOption:true});assert(f.name===name,'FILE_NAME_MISMATCH');let w;try{w=await f.createWritable();await w.write(JSON.stringify(data,null,2)+'\n');await w.close();w=undefined;}finally{if(w)await w.abort().catch(()=>{});}}
       async function load(name){const [h]=await window.showOpenFilePicker({multiple:false,types:[{description:'JSON',accept:{'application/json':['.json']}}],excludeAcceptAllOption:true});assert(h?.name===name,'FILE_NAME_MISMATCH');const f=await h.getFile();assert(f.size<=8192,'FILE_TOO_LARGE');return JSON.parse(await f.text());}
-      if(role==='owner'){
+      if(PLAN.resume===true){
+        const fixedWorks={A:{workId:RESUME.workA},B:{workId:RESUME.workB}};
+        heading.textContent='FACTACT D4-B3 R02 残存受入 — '+(role==='owner'?'Product Owner':'Reception');
+        msg('A/B Workは独立照合済み。両方のタブを閉じず、再読込せず進めてください。');
+        if(role==='owner'){
+          button('1. R02 顧客A READ限定発行',()=>!rIssued&&!rRevoked,async()=>{human('両ブラウザのパネルが準備済みで、独立Read-back ACTIVE 0 を確認しましたか？ R02を1件だけ発行します。');await client.issue(PLAN.isolation);active.add(PLAN.isolation.requestId);rIssued=true;msg('R02発行 PASS。Receptionの分離試験を待ってください。');});
+          button('2. R02取消',()=>rIssued&&!rRevoked,async()=>{human('Receptionの分離試験が完了しましたか？ R02を取り消します。');await client.revoke(PLAN.revocations.isolation);active.delete(PLAN.isolation.requestId);rRevoked=true;msg('R02取消 PASS。Receptionは同一タブで取消後確認へ。');});
+          button('STOP時: 確認済みR02取消',()=>active.has(PLAN.isolation.requestId),async()=>{human('成功確認済みR02を取消します。未知結果は独立確認が必要です。');await client.revoke(PLAN.revocations.isolation);active.delete(PLAN.isolation.requestId);rRevoked=true;stopped=true;msg('R02取消完了。Codexへ安全復旧を依頼。');},true);
+        }else{
+          button('1. 顧客A/B分離・B更新拒否',()=>!isolated,async()=>{human('OwnerがR02発行PASSを確認済みですか？ このタブは終了・再読込しないでください。');results=await client.checkIsolation(fixedWorks);isolated=true;msg('PASS: A 200 / B 404 / 不存在404 / 一覧Aのみ / B更新404。OwnerへR02取消を依頼。');});
+          button('2. R02取消後の同一Session拒否',()=>isolated&&!revokedChecked,async()=>{human('OwnerのR02取消PASSを確認しましたか？');await client.checkRevoked(fixedWorks);revokedChecked=true;msg('PASS: A/B 404 / 一覧0。同じタブでLogoutへ。');});
+          button('3. Logout・直後401',()=>revokedChecked,async()=>{human('同一Reception SessionでLogout・直後の保護API拒否を確認します。');await client.logout();msg('BROWSER_ISOLATION_HTTP_PASS: Logout直後401/401。Codexへ完了報告。');stopped=true;});
+        }
+      }else if(role==='owner'){
         button('1. 一時Grant 3件を発行',()=>!prepIssued&&active.size===0&&!rIssued,async()=>{human('Product Owner本人ですか？ 合成Serviceのみ: T01 SERVICE SUPPORT CREATE/UPDATE、T02/T03 顧客別 REGISTRY READ を発行します。');for(let i=0;i<3;i++){await client.issue(PLAN.preparation[i]);active.add(PLAN.preparation[i].requestId);}prepIssued=true;msg('一時Grant 3件発行 PASS。準備記録を保存しReceptionへ渡してください。');});
         button('2. 準備記録を保存',()=>prepIssued&&!prepRevoked,async()=>{await save('d4b3-preparation.json',preparationRecord(PLAN,tenantId));msg('保存完了。別プロファイルのReceptionで受付・確認を実施。');});
         button('3. Work受入記録を開く',()=>prepIssued&&!prepRevoked&&!handoff,async()=>{handoff=checkWorks(await load('d4b3-work-receipt.json'),PLAN,tenantId);msg('Work記録形式PASS。Codexの独立Read-backを受けてから取消してください。');});

@@ -2,13 +2,13 @@
  * SELECT policies are rolled back. Never use this for arbitrary services. */
 import type {Pool,PoolClient} from 'pg';
 import {buildD4B3GrantPlan,d4b3Ids} from './d4b3-grant-plan.js';
-import {buildD4B3R5GrantPlan} from './d4b3r5-grant-plan.js';
+import {buildD4B3R5GrantPlan,buildD4B3R5IsolationResumePlan,r5RequestIds,r02RequestIds,sealR02Handoff,validateR02PublicKey} from './d4b3r5-grant-plan.js';
 import {oldContract,newContract,sonixSyntheticContract,r5Approval} from './d4b3r5-contract-config.js';
 import type {GrantIssueInput} from '../apps/web/src/server/persistence/scoped-grant-manager.js';
 import {PgJoinRepository} from '../apps/web/src/server/persistence/join-repository.js';
 
 export const r5BrowserApproval='PO-D4B3-R5-BROWSER-READBACK-20261216';
-export type R5BrowserGate='work'|'prep-revoked'|'final';
+export type R5BrowserGate='work'|'prep-revoked'|'final'|'resume-prepare'|'resume-final';
 const id=(n:string)=>`d4b00000-0000-4000-8000-00000000${n}`;
 const {service,reception}=d4b3Ids;
 const policy='hosted_d4b3r5_browser_readback';
@@ -26,11 +26,16 @@ async function noPolicy(c:PoolClient){
 }
 const scopeRecipient=(g:GrantIssueInput)=>'serviceRecipientId' in g.scope?g.scope.serviceRecipientId:null;
 
-/** Only aggregate success labels leave the runner. Times are supplied by the
- * same previously frozen offline plan; no IDs, receipt bodies or subjects logged. */
-export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:string,until:string){
- check(gate==='work'||gate==='prep-revoked'||gate==='final','INVALID_READBACK_GATE');
- const next=buildD4B3R5GrantPlan(from,until);
+/** Aggregate labels only, except resume-prepare's RSA-OAEP encrypted handoff.
+ * No plaintext IDs, receipt bodies, credentials or subjects are logged. */
+export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:string,until:string,publicKeyB64?:string){
+ check(['work','prep-revoked','final','resume-prepare','resume-final'].includes(gate),'INVALID_READBACK_GATE');
+ const resume=gate==='resume-prepare'||gate==='resume-final';
+ const r02=resume?buildD4B3R5IsolationResumePlan(from,until):undefined;
+ const fixedR5=resume?undefined:buildD4B3R5GrantPlan(from,until);
+ if(gate==='resume-prepare'){check(publicKeyB64,'R02_PUBLIC_KEY_REQUIRED');validateR02PublicKey(publicKeyB64);}
+ else check(publicKeyB64===undefined,'UNEXPECTED_PUBLIC_KEY');
+ const historicalIds=Object.values(r5RequestIds).map(v=>v.issue);
  const c=await pool.connect();let discard=false;
  try{
   await c.query('begin isolation level repeatable read');
@@ -41,7 +46,7 @@ export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:st
   // Existing six durable R4 approval receipts resolve tenant and owner internally.
   const receipts=(await c.query(`select request_id,tenant_id,grant_id,operation,approved_by_operator_id,approved_by_issuer,approved_by_subject,payload
     from factact_private.scoped_grant_management_requests where request_id=any($1::uuid[]) or grant_id=any($2::uuid[])`,
-    [[...oldRequests,...newRequests],[...oldIds,...next.preparation.map(g=>g.requestId),next.isolation.requestId]])).rows;
+    [[...oldRequests,...newRequests,...(resume?[r02RequestIds.issue,r02RequestIds.revoke]:[])],[...oldIds,...historicalIds,...(resume?[r02RequestIds.issue]:[])]])).rows;
   const anchor=receipts.find(x=>x.request_id===oldIds[0]);
   check(anchor&&anchor.operation==='ISSUE'&&anchor.grant_id===oldIds[0],'R4_ANCHOR_MISSING');
   const tenant=anchor.tenant_id,owner=anchor.approved_by_operator_id;
@@ -64,6 +69,7 @@ export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:st
   const legacy={support:{enabled:true,executeRoles:['OPERATOR']},syntheticAcceptance:'D4-B'};
   check(profiles.length===2&&v1?.id===oldContract&&v1.version===1&&v1.status==='INACTIVE'&&eq(v1.configuration_json,legacy)&&v2?.id===newContract&&v2.version===2&&v2.status==='ACTIVE'&&v2.effective_to===null&&eq(v2.configuration_json,sonixSyntheticContract())&&iso(v1.effective_to)===iso(v2.effective_from),'CONTRACT_HISTORY_MISMATCH');
   const now=iso((await c.query('select transaction_timestamp() as at')).rows[0]?.at);
+  if(gate==='resume-prepare')check(Date.parse(from)<=Date.parse(now)&&Date.parse(now)<Date.parse(until),'R02_WINDOW_NOT_ACTIVE');
   const parsed=await new PgJoinRepository(c,tenant).effectiveContracts(service,now);
   check(parsed.length===1&&parsed[0]?.id===newContract&&eq(parsed[0].configurationJson,sonixSyntheticContract()),'CANONICAL_CONTRACT_MISMATCH');
   const correction=(await c.query(`select actor_operator_id,metadata_json from factact.audit_events where tenant_id=$1 and aggregate_type='SERVICE' and aggregate_id=$2 and event_type='HOSTED_D4B3_SYNTHETIC_CONTRACT_CORRECTED'`,[tenant,service])).rows;
@@ -73,10 +79,15 @@ export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:st
     from factact.scoped_actor_grants where tenant_id=$1 and service_id=$2`,[tenant,service])).rows;
   const oldFirst=grants.find(g=>g.id===oldIds[0]);check(oldFirst,'R4_GRANT_MISSING');
   const old=buildD4B3GrantPlan(iso(oldFirst.effective_from),iso(oldFirst.effective_until));
+  // R5 historical window is authoritative in its fixed existing rows, not a new approval window.
+  const historical=grants.find(g=>g.id===r5RequestIds.T01.issue);
+  if(resume)check(historical,'R5_HISTORICAL_WINDOW_MISSING');
+  const next=resume?buildD4B3R5GrantPlan(iso(historical.effective_from),iso(historical.effective_until)):fixedR5!;
   const expected=[
     ...old.preparation.map((g,i)=>({g,r:old.revocations.preparation[i]!,revoked:true})),
     ...next.preparation.map((g,i)=>({g,r:next.revocations.preparation[i]!,revoked:gate!=='work'})),
-    ...(gate==='final'?[{g:next.isolation,r:next.revocations.isolation,revoked:true}]:[])
+    ...(gate==='final'||resume?[{g:next.isolation,r:next.revocations.isolation,revoked:true}]:[]),
+    ...(gate==='resume-final'&&r02?[{g:r02.isolation,r:r02.revocations.isolation,revoked:true}]:[])
   ];
   check(grants.length===expected.length,'GRANT_COUNT_MISMATCH');
   const expectedReceiptIds:string[]=[];let expectedAuditCount=0;
@@ -98,7 +109,7 @@ export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:st
     expectedAuditCount+=types.length;
   }
   check(eq(receipts.map(x=>x.request_id).sort(),expectedReceiptIds.sort()),'RECEIPT_COUNT_OR_ID_MISMATCH');
-  check(expectedAuditCount===(gate==='work'?18:gate==='prep-revoked'?24:28),'AUDIT_COUNT_MISMATCH');
+  check(expectedAuditCount===(gate==='work'?18:gate==='prep-revoked'?24:gate==='resume-final'?32:28),'AUDIT_COUNT_MISMATCH');
   const callers=(await c.query(`select id,organization_id from factact.people where tenant_id=$1 and id=any($2::uuid[]) and lifecycle_status='ACTIVE' order by id`,[tenant,[id('0201'),id('0202')]])).rows;
   check(eq(callers,[{id:id('0201'),organization_id:id('0101')},{id:id('0202'),organization_id:id('0102')}]),'CALLER_ORGANIZATION_MISMATCH');
   const orgRecipients=(await c.query(`select id,recipient_organization_id from factact.service_recipients where tenant_id=$1 and service_id=$2 and recipient_type='ORGANIZATION' and status='ACTIVE' order by id`,[tenant,service])).rows;
@@ -110,15 +121,23 @@ export async function readD4B3R5BrowserGate(pool:Pool,gate:R5BrowserGate,from:st
   const works=(await c.query(`select id,support_event_id,contract_profile_id,work_type,lane from factact.work where tenant_id=$1 and service_id=$2`,[tenant,service])).rows;
   const decisions=(await c.query(`select support_event_id,request_id,revision,kind,service_recipient_id,recorded_by_operator_id from factact.support_event_beneficiary_decisions where tenant_id=$1 and service_id=$2 order by request_id`,[tenant,service])).rows;
   check(events.length===2&&works.length===2&&decisions.length===2,'WORK_OR_BENEFICIARY_COUNT_MISMATCH');
+  const matchedWorks:string[]=[];
   for(const [i,req,person,rec,confirmation] of [[0,'0841','0201','0311','0842'],[1,'0843','0202','0312','0844']] as const){
     const e=events[i],d=decisions[i];const w=works.filter(x=>x.support_event_id===e?.id);
     check(e?.request_id===id(req)&&e.contract_profile_id===newContract&&e.created_by_operator_id===reception&&eq(e.caller_input_snapshot,{kind:'EXISTING',personId:id(person)})&&e.recipient_type==='PERSON'&&e.recipient_id===id(person),'CALLER_EVENT_MISMATCH');
     check(w.length===1&&w[0]?.id!==id('0899')&&w[0]?.contract_profile_id===newContract&&w[0]?.work_type==='INCIDENT'&&w[0]?.lane==='SUPPORT','WORK_LINK_MISMATCH');
     check(d?.support_event_id===e.id&&d.request_id===id(confirmation)&&d.revision===1&&d.kind==='CONFIRMED'&&d.service_recipient_id===id(rec)&&d.recorded_by_operator_id===reception,'BENEFICIARY_MISMATCH');
+    matchedWorks.push(w[0]!.id);
   }
   check((await c.query(`select 1 from factact.support_work_records where tenant_id=$1 and (work_id=any($2::uuid[]) or request_id=$3) limit 1`,[tenant,works.map(w=>w.id),id('0845')])).rowCount===0,'UNEXPECTED_WORK_RECORD');
   for(const t of ['join_events','service_request_channels','service_request_participants'] as const)check((await c.query(`select 1 from factact.${t} where tenant_id=$1 and service_id=$2 limit 1`,[tenant,service])).rowCount===0,'UNEXPECTED_JOIN_OR_PHASE_B');
   await c.query('rollback');await noPolicy(c);
+  if(gate==='resume-prepare'){
+   check(matchedWorks.length===2&&publicKeyB64,'R02_HANDOFF_MISSING');
+   const encrypted=sealR02Handoff({tenantId:tenant,ownerId:owner,workA:matchedWorks[0]!,workB:matchedWorks[1]!,from,until},publicKeyB64);
+   return 'BROWSER_ISOLATION_RESUME_READY SEALED='+encrypted;
+  }
+  if(gate==='resume-final')return 'BROWSER_ISOLATION_RESUME_FINAL_PASS';
   return gate==='work'?'BROWSER_WORK_READY':gate==='prep-revoked'?'BROWSER_PREP_REVOKED':'BROWSER_FINAL_PASS';
  }catch(e){try{await c.query('rollback');}catch{discard=true;}throw e;}finally{c.release(discard);}
 }

@@ -1,4 +1,4 @@
-import {randomUUID} from 'node:crypto';
+import {randomUUID,generateKeyPairSync} from 'node:crypto';
 import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import request from 'supertest';
 import pino from 'pino';
@@ -19,12 +19,12 @@ import {correctD4B3Contract} from '../../scripts/d4b3r5-contract-correction.js';
 import {readD4B3R5BrowserGate} from '../../scripts/d4b3r5-browser-readback.js';
 import {newContract,oldContract,sonixSyntheticContract} from '../../scripts/d4b3r5-contract-config.js';
 import {buildD4B3GrantPlan,d4b3Ids} from '../../scripts/d4b3-grant-plan.js';
-import {buildD4B3R5GrantPlan} from '../../scripts/d4b3r5-grant-plan.js';
+import {buildD4B3R5GrantPlan,buildD4B3R5IsolationResumePlan,openR02Handoff} from '../../scripts/d4b3r5-grant-plan.js';
 const id=(suffix:string)=>`d4b00000-0000-4000-8000-00000000${suffix}`;
 const service=d4b3Ids.service,reception=d4b3Ids.reception;
 const issuer='https://accounts.google.com';
 const ownerSubject='synthetic-r5-owner',receptionSubject='synthetic-r5-reception';
-const ownerToken='r5-synthetic-owner-session',receptionToken='r5-synthetic-reception-session';
+const ownerToken='r5-synthetic-owner-session';let receptionToken='r5-synthetic-reception-session';
 const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',databaseUrl:'postgresql://test',oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,issuer:issuer as 'https://accounts.google.com',clientId:'test',clientSecret:'test',redirectUri:'http://localhost:5173/auth/callback'};
 const clock=()=>new Date().toISOString();
 const legacy={support:{enabled:true,executeRoles:['OPERATOR']},syntheticAcceptance:'D4-B'};
@@ -114,6 +114,37 @@ describe('R5 exact historical failure -> version correction -> real SUPPORT API'
   expect((await db.admin.query("select 1 from factact.audit_events where aggregate_type='SCOPED_ACTOR_GRANT' and aggregate_id in (select id from factact.scoped_actor_grants where service_id=$1)",[service])).rowCount).toBe(28);
   expect((await db.admin.query("select 1 from factact.audit_events where aggregate_id=$1 and event_type='HOSTED_D4B3_SYNTHETIC_CONTRACT_CORRECTED'",[service])).rowCount).toBe(1);
   expect(await readD4B3R5BrowserGate(db.migrator,'final',from,until)).toBe('BROWSER_FINAL_PASS');await noPolicy();
+  // Actual R5 safe final state -> R02 only. Existing Work and historical receipts unchanged.
+  const resumed=buildD4B3R5IsolationResumePlan(...window());
+  const rf=resumed.isolation.effectiveFrom,ru=resumed.isolation.effectiveUntil!;
+  const {publicKey,privateKey}=generateKeyPairSync('rsa',{modulusLength:4096,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'pem'}});
+  const key=publicKey.toString('base64');
+  const sealed=await readD4B3R5BrowserGate(db.migrator,'resume-prepare',rf,ru,key);
+  expect(sealed.startsWith('BROWSER_ISOLATION_RESUME_READY SEALED=')).toBe(true);
+  const h=openR02Handoff(sealed.split(' SEALED=')[1]!,privateKey,rf,ru);
+  expect(h).toMatchObject({tenantId:ids.tenant,ownerId:ids.operator,workA:works.A!.workId,workB:works.B!.workId});
+  expect(sealed.includes(works.A!.workId)).toBe(false);expect(sealed.includes(works.B!.workId)).toBe(false);
+  expect(()=>openR02Handoff(sealed.split(' SEALED=')[1]!,privateKey,from,until+'Z')).toThrow();
+  await noPolicy();
+  expect(await count('scoped_actor_grants')).toBe(7);
+  // New authenticated Reception Session, same existing operator, no new identity.
+  receptionToken='r02-synthetic-reception-session';
+  await new PgIdentityStore(db.runtime,db.oidc).createVerifiedSession(tokenHash(receptionToken),{tenantId:ids.tenant,operatorId:reception},'reception-csrf',{issuer,subject:receptionSubject});
+  await post('owner','/api/admin/scoped-grants',resumed.isolation).expect(200);
+  await expect(readD4B3R5BrowserGate(db.migrator,'resume-final',rf,ru)).rejects.toThrow();await noPolicy();
+  const ra=await get(`/api/scoped/support-work/${h.workA}`).expect(200);
+  expect(ra.body.data).toMatchObject({serviceId:service,contractProfileId:newContract,serviceRecipientId:id('0311'),canUpdate:false});
+  await get(`/api/scoped/support-work/${h.workB}`).expect(404);await get(`/api/scoped/support-work/${id('0899')}`).expect(404);
+  expect((await get(`/api/scoped/support-work?serviceId=${service}&limit=20`).expect(200)).body.data.items.map((x:{workId:string})=>x.workId)).toEqual([h.workA]);
+  await post('reception',`/api/scoped/support-work/${h.workB}/responses`,{requestId:id('0845'),expectedLifecycleRevision:0,expectedRecordRevision:0,responseText:'D4-B3 synthetic forbidden update probe',disposition:'INVESTIGATING',followUpAt:new Date(Date.now()+600_000).toISOString()}).expect(404);
+  await post('owner',`/api/admin/scoped-grants/${resumed.revocations.isolation.grantId}/revoke`,resumed.revocations.isolation.payload).expect(200);
+  await get(`/api/scoped/support-work/${h.workA}`).expect(404);await get(`/api/scoped/support-work/${h.workB}`).expect(404);
+  expect((await get(`/api/scoped/support-work?serviceId=${service}&limit=20`).expect(200)).body.data).toMatchObject({items:[],nextCursor:null});
+  await post('reception','/auth/logout',{}).expect(200);await get('/api/session').expect(401);await get(`/api/scoped/support-work?serviceId=${service}&limit=20`).expect(401);
+  expect(await count('scoped_actor_grants')).toBe(8);
+  expect(await count('work')).toBe(2);expect(await count('support_events')).toBe(2);
+  expect(await readD4B3R5BrowserGate(db.migrator,'resume-final',rf,ru)).toBe('BROWSER_ISOLATION_RESUME_FINAL_PASS');await noPolicy();
+
   await noPolicy();
  },120_000);
 });
