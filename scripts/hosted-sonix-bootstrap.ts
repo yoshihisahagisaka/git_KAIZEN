@@ -10,7 +10,7 @@ import {correctD4B3Contract} from './d4b3r5-contract-correction.js';
 import {r5Approval} from './d4b3r5-contract-config.js';
 import {readD4B3R5BrowserGate,r5BrowserApproval} from './d4b3r5-browser-readback.js';
 import {r5IsolationResumeApproval,validateR02Window,validateR02PublicKey} from './d4b3r5-grant-plan.js';
-import {bootstrapHostedSonixPrerequisitesPhaseA,bootstrapHostedSonixPrerequisitesPhaseB} from './hosted-sonix-synthetic-prerequisites.js';
+import {bootstrapHostedSonixPrerequisitesPhaseA,bootstrapHostedSonixPrerequisitesPhaseB,bootstrapHostedSonixPrerequisitesPhaseBR5,readbackHostedSonixPrerequisitesPhaseBR5,r5PhaseBApproval} from './hosted-sonix-synthetic-prerequisites.js';
 
 const fixedTarget={project:'pj-factact',projectNumber:'778611433109',instance:'factact-staging-pg17',
   connection:'pj-factact:asia-northeast1:factact-staging-pg17',database:'factact_staging'} as const;
@@ -66,9 +66,11 @@ export async function verifyHostedSonixBootstrapTarget(pool:Pool,env:NodeJS.Proc
 async function main(){
   if(process.env.D4B_BOOTSTRAP_APPROVED!=='true')throw new Error('Explicit D4-B bootstrap approval is required');
   const mode=process.env.D4B_BOOTSTRAP_MODE;
+  const phaseBR5=mode==='prerequisites-phase-b-r5'||mode==='prerequisites-phase-b-readback-r5';
+  if(phaseBR5&&process.env.D4B_R5_PHASE_B_APPROVAL_ID!==r5PhaseBApproval)throw Error('Explicit R5 Phase B approval required');
   const browserGate=mode==='browser-work-readback-r5'?'work':mode==='browser-prep-revoked-readback-r5'?'prep-revoked':mode==='browser-final-readback-r5'?'final':null;
   const resumeGate=mode==='browser-isolation-resume-prepare-r5'?'resume-prepare':mode==='browser-isolation-resume-final-r5'?'resume-final':null;
-  if(mode!=='additional-operator'&&mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b'&&mode!=='contract-preflight-r5'&&mode!=='contract-correction-r5'&&mode!=='contract-readback-r5'&&mode!=='browser-work-readback-r5'&&mode!=='browser-prep-revoked-readback-r5'&&mode!=='browser-final-readback-r5'&&!resumeGate)
+  if(mode!=='additional-operator'&&mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b'&&mode!=='contract-preflight-r5'&&mode!=='contract-correction-r5'&&mode!=='contract-readback-r5'&&mode!=='browser-work-readback-r5'&&mode!=='browser-prep-revoked-readback-r5'&&mode!=='browser-final-readback-r5'&&!resumeGate&&!phaseBR5)
     throw new Error('D4-B bootstrap mode is invalid');
   if(mode?.startsWith('contract-')&&process.env.D4B_R5_CONTRACT_APPROVAL_ID!==r5Approval)throw Error('Explicit R5 contract approval required');
   if(browserGate&&process.env.D4B_R5_BROWSER_APPROVAL_ID!==r5BrowserApproval)throw Error('Explicit R5 browser readback approval required');
@@ -103,13 +105,19 @@ async function main(){
       console.log(`D4-B additional Operator bootstrap: ${await bootstrapHostedAdditionalOperator(pool,
         JSON.parse(await readFile(approval,'utf8')),JSON.parse(await readFile(proof,'utf8')))}`);
     }else{
-      if(mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b')throw new Error('D4-B bootstrap mode is invalid');
+      if(mode!=='prerequisites-phase-a'&&mode!=='prerequisites-phase-b'&&!phaseBR5)throw new Error('D4-B bootstrap mode is invalid');
       const manifest=process.env.D4B_PREREQUISITE_MANIFEST_FILE;
       if(!manifest)throw new Error('D4-B prerequisite manifest input is missing');
       const input=verifyHostedSonixPrerequisiteManifest(await readFile(manifest,'utf8'),process.env.D4B_PREREQUISITE_MANIFEST_SHA256);
-      const result=mode==='prerequisites-phase-a'?await bootstrapHostedSonixPrerequisitesPhaseA(pool,input):
-        await bootstrapHostedSonixPrerequisitesPhaseB(pool,input);
-      console.log('D4-B prerequisite Phase '+(mode.endsWith('-a')?'A':'B')+' bootstrap: '+result);
+      if(mode==='prerequisites-phase-b-r5'){
+        console.log('D4-B prerequisite Phase B R5 bootstrap: '+await bootstrapHostedSonixPrerequisitesPhaseBR5(pool,input));
+      }else if(mode==='prerequisites-phase-b-readback-r5'){
+        console.log(await readbackHostedSonixPrerequisitesPhaseBR5(pool,input));
+      }else{
+        const result=mode==='prerequisites-phase-a'?await bootstrapHostedSonixPrerequisitesPhaseA(pool,input):
+          await bootstrapHostedSonixPrerequisitesPhaseB(pool,input);
+        console.log('D4-B prerequisite Phase '+(mode==='prerequisites-phase-a'?'A':'B')+' bootstrap: '+result);
+      }
     }
     if(proxy.exitCode!==null)throw new Error('Hosted SONIX bootstrap Cloud SQL Proxy exited unexpectedly');
   }finally{

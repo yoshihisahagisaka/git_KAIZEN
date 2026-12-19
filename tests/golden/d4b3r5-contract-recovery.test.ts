@@ -14,7 +14,7 @@ import {SupportQueries} from '../../packages/application/src/support-queries.js'
 import {evaluatePc} from '../../packages/domain/src/join.js';
 import {tokenHash} from '../../apps/web/src/server/auth/pkce.js';
 import {createApp} from '../../apps/web/src/server/app.js';
-import {bootstrapHostedSonixPrerequisitesPhaseA} from '../../scripts/hosted-sonix-synthetic-prerequisites.js';
+import {bootstrapHostedSonixPrerequisitesPhaseA,bootstrapHostedSonixPrerequisitesPhaseB,bootstrapHostedSonixPrerequisitesPhaseBR5,readbackHostedSonixPrerequisitesPhaseBR5,r5PhaseBApproval,type HostedSonixPrerequisiteManifest} from '../../scripts/hosted-sonix-synthetic-prerequisites.js';
 import {correctD4B3Contract} from '../../scripts/d4b3r5-contract-correction.js';
 import {readD4B3R5BrowserGate} from '../../scripts/d4b3r5-browser-readback.js';
 import {newContract,oldContract,sonixSyntheticContract} from '../../scripts/d4b3r5-contract-config.js';
@@ -29,6 +29,7 @@ const config={nodeEnv:'test' as const,port:8080,origin:'http://localhost:5173',d
 const clock=()=>new Date().toISOString();
 const legacy={support:{enabled:true,executeRoles:['OPERATOR']},syntheticAcceptance:'D4-B'};
 let db:Awaited<ReturnType<typeof testDatabase>>,app:ReturnType<typeof createApp>;
+let manifest:HostedSonixPrerequisiteManifest;
 const auth=(who:'owner'|'reception')=>`factact_session=${who==='owner'?ownerToken:receptionToken}`;
 const post=(who:'owner'|'reception',path:string,body:object)=>request(app).post(path).set('Cookie',auth(who)).set('Origin',config.origin).set('x-csrf-token',who==='owner'?'owner-csrf':'reception-csrf').send(body);
 const get=(path:string)=>request(app).get(path).set('Cookie',auth('reception'));
@@ -48,7 +49,7 @@ beforeAll(async()=>{
  await db.admin.query(`insert into factact.operators(id,tenant_id,email,display_name,status,read_authority_mode,request_portal_only) values($1,$2,'test@atlib.jp','Synthetic Reception','ACTIVE','SCOPED',false)`,[reception,ids.tenant]);
  await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,status,is_login_default) values($1,$2,$3,$4,'ACTIVE',true),($1,$5,$3,$6,'ACTIVE',true)`,[issuer,ownerSubject,ids.tenant,ids.operator,receptionSubject,reception]);
  await db.admin.query(`insert into factact_private.scoped_grant_approvers(issuer,subject,approved_email,status) values($1,$2,'yoshihisa.hagisaka@atlib.jp','ACTIVE')`,[issuer,ownerSubject]);
- const manifest={phaseAApprovalId:'PO-D4B3-PHASE-A-20261213',phaseBApprovalId:'PO-D4B2-SYNTHETIC-PHASE-B',tenantId:ids.tenant,approvedByOperatorId:ids.operator,receptionOperatorId:reception,partnerOperatorId:id('0403'),
+ manifest={phaseAApprovalId:'PO-D4B3-PHASE-A-20261213',phaseBApprovalId:'PO-D4B2-SYNTHETIC-PHASE-B',tenantId:ids.tenant,approvedByOperatorId:ids.operator,receptionOperatorId:reception,partnerOperatorId:id('0403'),
   organizations:[{id:id('0101'),name:'SONIX-D4B-CUSTOMER-A',kind:'CUSTOMER_A'},{id:id('0102'),name:'SONIX-D4B-CUSTOMER-B',kind:'CUSTOMER_B'},{id:id('0103'),name:'SONIX-D4B-PARTNER',kind:'PARTNER'},{id:id('0104'),name:'SONIX-D4B-PROVIDER',kind:'PROVIDER'}],
   people:[{id:id('0201'),organizationId:id('0101'),displayName:'SONIX D4B Caller A'},{id:id('0202'),organizationId:id('0102'),displayName:'SONIX D4B Caller B'}],service:{id:service,organizationId:id('0103'),name:'SONIX D4B Service'},contract:{id:oldContract,effectiveFrom:new Date(Date.now()-86_400_000).toISOString()},recipients:[{id:id('0311'),organizationId:id('0101')},{id:id('0312'),organizationId:id('0102')}]};
  expect(await bootstrapHostedSonixPrerequisitesPhaseA(db.migrator,manifest)).toBe('CREATED');
@@ -146,5 +147,58 @@ describe('R5 exact historical failure -> version correction -> real SUPPORT API'
   expect(await readD4B3R5BrowserGate(db.migrator,'resume-final',rf,ru)).toBe('BROWSER_ISOLATION_RESUME_FINAL_PASS');await noPolicy();
 
   await noPolicy();
- },120_000);
+
+  // R02 safe end state is retained. Only Phase B is new in this isolated acceptance.
+  const phaseB={...manifest,phaseBApprovalId:r5PhaseBApproval};
+  const historicalContracts=await rows();
+  const originalAudit=(await db.admin.query(`select id,metadata_json from factact.audit_events
+    where aggregate_id=$1 and event_type in ('HOSTED_SONIX_PREREQUISITES_PHASE_A_BOOTSTRAPPED','HOSTED_D4B3_SYNTHETIC_CONTRACT_CORRECTED') order by id`,[service])).rows;
+  const noPhaseB=async()=>{
+   expect(await count('service_request_channels')).toBe(0);
+   expect((await db.admin.query('select 1 from factact.service_request_participants where service_id=$1',[service])).rowCount).toBe(0);
+   expect((await db.admin.query("select 1 from factact.audit_events where aggregate_id=$1 and event_type='HOSTED_SONIX_PREREQUISITES_PHASE_B_BOOTSTRAPPED'",[service])).rowCount).toBe(0);
+   expect((await db.admin.query("select 1 from pg_policies where policyname='hosted_sonix_prerequisites_phase_b'")).rowCount).toBe(0);
+  };
+  await expect(bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).rejects.toThrow('Phase A, Reception and Partner');
+  await noPhaseB();
+  // Simulated registered portal-only Partner, in disposable PG only.
+  await db.admin.query(`insert into factact.operators(id,tenant_id,email,display_name,status,read_authority_mode,request_portal_only)
+    values($1,$2,'synthetic-partner@example.invalid','Synthetic Partner','ACTIVE','SCOPED',true)`,[phaseB.partnerOperatorId,ids.tenant]);
+  await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,status,is_login_default)
+    values($1,'synthetic-phase-b-partner',$2,$3,'ACTIVE',true)`,[issuer,ids.tenant,phaseB.partnerOperatorId]);
+  await expect(bootstrapHostedSonixPrerequisitesPhaseB(db.migrator,phaseB)).rejects.toThrow('Phase A, Reception and Partner');
+  await expect(bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,{...phaseB,contract:{...phaseB.contract,id:newContract}})).rejects.toThrow('fixed manifest mismatch');
+  await expect(bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,{...phaseB,phaseBApprovalId:'wrong'})).rejects.toThrow('fixed manifest mismatch');
+  await expect(readbackHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).rejects.toThrow('independent readback mismatch');
+  await expect(bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB,{injectFailure:true})).rejects.toThrow();
+  await noPhaseB();
+  // Original Phase A must match the historical audit and original v1 start.
+  await expect(bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,{...phaseB,phaseAApprovalId:'wrong'})).rejects.toThrow('Phase A, Reception and Partner');
+  await expect(bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,{...phaseB,contract:{...phaseB.contract,effectiveFrom:'2025-01-01T00:00:00.000Z'}})).rejects.toThrow('Phase A, Reception and Partner');
+  await noPhaseB();
+  expect(await bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).toBe('CREATED');
+  expect(await readbackHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).toBe('PHASE_B_R5_READBACK_PASS');
+  expect(await bootstrapHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).toBe('EXISTS');
+  expect((await db.admin.query('select contract_profile_id,provider_party_id,partner_party_id,enabled,teams_enabled from factact.service_request_channels where service_id=$1',[service])).rows)
+   .toEqual([{contract_profile_id:newContract,provider_party_id:id('0104'),partner_party_id:id('0103'),enabled:true,teams_enabled:false}]);
+  expect((await db.admin.query('select actor_operator_id,contract_profile_id,party_role,can_create,can_read,can_respond,enabled from factact.service_request_participants where service_id=$1 order by actor_operator_id',[service])).rows)
+   .toEqual([{actor_operator_id:reception,contract_profile_id:newContract,party_role:'PROVIDER',can_create:true,can_read:true,can_respond:true,enabled:true},
+    {actor_operator_id:phaseB.partnerOperatorId,contract_profile_id:newContract,party_role:'PARTNER',can_create:true,can_read:true,can_respond:true,enabled:true}]);
+  // Independent readback must reject changed permissions without repairing them.
+  await db.admin.query('update factact.service_request_participants set can_respond=false where service_id=$1 and actor_operator_id=$2',[service,phaseB.partnerOperatorId]);
+  await expect(readbackHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).rejects.toThrow('independent readback mismatch');
+  await db.admin.query('update factact.service_request_participants set can_respond=true where service_id=$1 and actor_operator_id=$2',[service,phaseB.partnerOperatorId]);
+  expect(await readbackHostedSonixPrerequisitesPhaseBR5(db.migrator,phaseB)).toBe('PHASE_B_R5_READBACK_PASS');
+  expect(await rows()).toEqual(historicalContracts);
+  expect((await db.admin.query(`select id,metadata_json from factact.audit_events
+    where aggregate_id=$1 and event_type in ('HOSTED_SONIX_PREREQUISITES_PHASE_A_BOOTSTRAPPED','HOSTED_D4B3_SYNTHETIC_CONTRACT_CORRECTED') order by id`,[service])).rows).toEqual(originalAudit);
+  expect((await db.admin.query("select metadata_json from factact.audit_events where aggregate_id=$1 and event_type='HOSTED_SONIX_PREREQUISITES_PHASE_B_BOOTSTRAPPED'",[service])).rows)
+   .toEqual([{metadata_json:{approvalId:r5PhaseBApproval,phase:'B',synthetic:true,serviceId:service,contractId:newContract,providerOrganizationId:id('0104'),partnerOrganizationId:id('0103'),
+     participants:[{actorOperatorId:reception,partyRole:'PROVIDER',canCreate:true,canRead:true,canRespond:true},{actorOperatorId:phaseB.partnerOperatorId,partyRole:'PARTNER',canCreate:true,canRead:true,canRespond:true}]}}]);
+  expect(await count('work')).toBe(2);expect(await count('support_events')).toBe(2);expect(await count('scoped_actor_grants')).toBe(8);
+  expect((await db.admin.query("select 1 from factact.scoped_actor_grants where service_id=$1 and status='ACTIVE'",[service])).rowCount).toBe(0);
+  expect((await db.admin.query('select 1 from factact_private.scoped_grant_management_requests where grant_id in (select id from factact.scoped_actor_grants where service_id=$1)',[service])).rowCount).toBe(16);
+  expect((await db.admin.query("select 1 from factact.audit_events where aggregate_type='SCOPED_ACTOR_GRANT' and aggregate_id in (select id from factact.scoped_actor_grants where service_id=$1)",[service])).rowCount).toBe(32);
+  expect((await db.admin.query("select 1 from pg_policies where policyname='hosted_sonix_prerequisites_phase_b'")).rowCount).toBe(0);
+ },180_000);
 });
