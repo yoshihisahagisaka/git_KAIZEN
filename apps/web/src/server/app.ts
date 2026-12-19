@@ -9,7 +9,7 @@ import type {PgRequestPushStore} from './persistence/request-push-store.js';
 import type {PgServiceRequestStore} from './persistence/service-request-store.js';
 import {procedurePageRoutes} from './procedure-page-routes.js';
 import type {PgProcedurePageStore} from './persistence/procedure-page-store.js';
-import express, { type ErrorRequestHandler } from 'express';
+import express, { type ErrorRequestHandler, type Router } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import pinoHttp from 'pino-http';
@@ -35,7 +35,7 @@ import {operatorPolicyAdminRoutes} from './operator-policy-admin-routes.js';
 import type {OperatorPolicyAdmin} from './persistence/operator-policy-admin.js';
 import {deviceWorkObservationRoutes,type AuthenticatedDeviceWorkObservationStore} from './device-work-observation-routes.js';
 
-export function createApp(config: Config, store: IdentityStore, provider: IdentityProvider, logger: Logger, join?: JoinServices, support?: SupportServices, explore?: ExploreServices, scopedSupport?: ScopedSupportReader, scopedGrantManager?: ScopedGrantManager, scopedRegistry?: ScopedRegistryReader, registryEditCommands?: RegistryEditCommands, registryReview?: RegistryReviewReader, operatorPolicyAdmin?: OperatorPolicyAdmin, deviceWorkObservationStore?: AuthenticatedDeviceWorkObservationStore, procedurePageStore?: PgProcedurePageStore, serviceRequestStore?: PgServiceRequestStore, teamsDispatcher?: PgRequestTeamsDispatch, publicIntake?:{store:PgPublicSupportReceiptStore;deployment:PublicIntakeDeployment},requestPushStore?:PgRequestPushStore) {
+export function createApp(config: Config, store: IdentityStore, provider: IdentityProvider, logger: Logger, join?: JoinServices, support?: SupportServices, explore?: ExploreServices, scopedSupport?: ScopedSupportReader, scopedGrantManager?: ScopedGrantManager, scopedRegistry?: ScopedRegistryReader, registryEditCommands?: RegistryEditCommands, registryReview?: RegistryReviewReader, operatorPolicyAdmin?: OperatorPolicyAdmin, deviceWorkObservationStore?: AuthenticatedDeviceWorkObservationStore, procedurePageStore?: PgProcedurePageStore, serviceRequestStore?: PgServiceRequestStore, teamsDispatcher?: PgRequestTeamsDispatch, publicIntake?:{store:PgPublicSupportReceiptStore;deployment:PublicIntakeDeployment},requestPushStore?:PgRequestPushStore,portalAdmin?:Router) {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: config.nodeEnv === 'production' ? [] : null } } }));
@@ -51,6 +51,8 @@ export function createApp(config: Config, store: IdentityStore, provider: Identi
   app.use(requestPwaRoutes(brand));
   if(publicIntake)app.use(publicIntakeRoutes(publicIntake.store,publicIntake.deployment));
   app.use(commandBoundary(config, store));
+  app.get('/portal-mode',(_req,res)=>res.set('Cache-Control','no-store').json({external:false,admin:!!portalAdmin}));
+  if(portalAdmin)app.use('/api',portalAdmin);
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
   app.use(createAuthRouter(config, store, provider));
   if (join) app.use('/api',joinRoutes(join));

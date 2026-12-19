@@ -29,8 +29,14 @@ import {PgServiceRequestStore} from './persistence/service-request-store.js';
 import {PgRequestPushStore} from './persistence/request-push-store.js';
 import {PgProcedurePageStore} from './persistence/procedure-page-store.js';
 
+import {startPortal} from './portal-app.js';
+import {createPortalAdminRouter} from './auth/portal-admin-routes.js';
+
 const logger = pino({ redact: ['password', 'token', 'clientSecret', 'databaseUrl', 'oidcSessionDatabaseUrl', 'req.headers', 'res.headers'] });
 async function main() {
+  const mode=process.env.FACTACT_SERVING_MODE??'internal';
+  if(mode==='portal'){await startPortal(process.env,logger);return;}
+  if(mode!=='internal')throw Error('SERVING_MODE_INVALID');
   const config = loadConfig(process.env);
   assertDistinctDatabaseCredentials(config);
   const pool = createPool(config);
@@ -56,7 +62,7 @@ async function main() {
       {queries:new ExploreQueries(exploreUow)},scopedReader,new PgScopedGrantManager(pool),scopedReader,
       new RegistryEditCommands(new PgRegistryEditStore(pool)),new PgRegistryReviewReader(pool),
       new PgOperatorPolicyAdmin(pool),new PgDeviceWorkObservationSessionStore(pool),
-      new PgProcedurePageStore(pool),requests,new PgRequestTeamsDispatch(pool,loadTeamsDeployment(process.env,config.origin)),publicDeployment?{store:new PgPublicSupportReceiptStore(pool),deployment:publicDeployment}:undefined,pushSubscriptions);
+      new PgProcedurePageStore(pool),requests,new PgRequestTeamsDispatch(pool,loadTeamsDeployment(process.env,config.origin)),publicDeployment?{store:new PgPublicSupportReceiptStore(pool),deployment:publicDeployment}:undefined,pushSubscriptions,createPortalAdminRouter(pool,process.env,config.origin));
     const server = app.listen(config.port, () => logger.info({ port: config.port }, 'FACTACT listening'));
     const shutdown = () => {
       server.close(() => { void Promise.all([pool.end(), oidcSessionPool.end()]); });

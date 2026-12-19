@@ -30,7 +30,7 @@ function matches(c:Channel,r:Row){return c.provider_party_id===r.provider_party_
 /** Internal DB adapter only. HTTP must supply a verified Session actor; no browser actor/tenant/direction fields.
  * Initial publication is standalone; linking a parent Work requires separate current Work authority. */
 export class PgServiceRequestStore {
- constructor(private pool:Pool){}
+ constructor(private pool:Pool,private partnerOnly=false){}
  private validate(a:RequestActor,s:RequestService){if(![a.tenantId,a.actorId,s.serviceId,s.contractProfileId].every(uuid))throw bad();}
  private async lock(db:PoolClient,a:RequestActor,s:RequestService){
   await db.query('select factact.lock_scoped_actor_authority($1,$2)',[a.tenantId,a.actorId]);
@@ -48,7 +48,7 @@ export class PgServiceRequestStore {
    join factact.organizations op on op.tenant_id=ch.tenant_id and op.id=ch.provider_party_id and op.status='ACTIVE'
    join factact.organizations pp on pp.tenant_id=ch.tenant_id and pp.id=ch.partner_party_id and pp.status='ACTIVE'
    where ch.tenant_id=$1 and ch.service_id=$2 and ch.contract_profile_id=$3 and p.actor_operator_id=$4
-    and ch.enabled and p.enabled`,[a.tenantId,s.serviceId,s.contractProfileId,a.actorId]);
+    and ch.enabled and p.enabled and (not $5::boolean or p.party_role='PARTNER')`,[a.tenantId,s.serviceId,s.contractProfileId,a.actorId,this.partnerOnly]);
   if(!q.rows[0])throw denied();return q.rows[0];
  }
  private async load(db:PoolClient,s:RequestService,id:string):Promise<Row>{
@@ -174,6 +174,7 @@ export class PgServiceRequestStore {
     const p=entry(old);
     const comparable=(x:RequestEntry)=>JSON.stringify([x.tenantId,x.serviceId,x.contractProfileId,x.senderPartyId,x.recipientPartyId,x.direction,x.type,x.content,x.customerName,x.contactName,x.desiredAt===null?null:new Date(x.desiredAt).toISOString(),x.createdBy,x.parentWorkId]);
     if(comparable(p)!==comparable(e))throw new DomainError('RETRY_CONFLICT','同じ保存番号の内容が異なります。');
+    if(this.partnerOnly){if(input.teams)throw bad();return {id:p.id};}
     const saved=(await db.query<{selection:string;recipient_ids:string[]}>('select selection,recipient_ids from factact.service_request_teams_intents where request_id=$1',[p.id])).rows[0];
     if(saved){
      if(!input.teams||saved.selection!==input.teams.mode||

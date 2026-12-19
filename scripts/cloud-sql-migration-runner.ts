@@ -10,12 +10,12 @@ import {readRegistryPreflight} from './registry-migration-preflight.js';
 const EXPECTED={
   project:'pj-factact',instance:'factact-staging-pg17',database:'factact_staging',
   connectionName:'pj-factact:asia-northeast1:factact-staging-pg17',
-  applicationCommit:'8e29db33130fe6d86c274535d4566161ced15a93',
-  applicationTree:'0f0c1f57e87b3e55d1842c2442373a764d7876d9',
-  cliVersion:'3.5.0',migrationCount:75,baselineMigrationCount:74,forceRls:57,
+  applicationCommit:'079c2f39010712d7a1ad4e5fb010a68f90089601',
+  applicationTree:'a6b21a5f1d14c141ada19518112bd2833adc4659',
+  cliVersion:'3.5.0',migrationCount:76,baselineMigrationCount:75,forceRls:57,
   executorFunctions:49,runtimeRpcs:27,identityExecutorFunctions:10,grantExecutorFunctions:4,
-  manifestSha256:'11221a77efe665ab523244af7489f8de65d7d60ff7337aedb318527a10cf5fc6',
-  aclLedgerSha256:'e89deb7041ce5f1d9f467b5da501772ad77dfe8566cb25cec5b4a898a16b8d53',
+  manifestSha256:'f4064568d5e578df5f62f9d97a9e6a41f27ec25f91236003afd2fd700df9461a',
+  aclLedgerSha256:'4a04c96af192c7ab0edc56dda334149a0826bd7eb20035236bc9df4149a50dd8',
 } as const;
 const RUNNER_ROOT=dirname(fileURLToPath(import.meta.url));
 const FIXED_PATHS={manifest:resolve(RUNNER_ROOT,'scripts/cloud-sql-migration-manifest.json'),
@@ -23,15 +23,16 @@ const FIXED_PATHS={manifest:resolve(RUNNER_ROOT,'scripts/cloud-sql-migration-man
   aclLedger:resolve(RUNNER_ROOT,'scripts/cloud-sql-migration-acl-ledger.json')};
 const EXECUTORS=['factact_registry_executor','factact_device_executor',
   'factact_initial_import_executor','factact_contact_executor'];
-const BUSINESS_ROLES=['factact_runtime','factact_oidc_session_minter',...EXECUTORS];
+const BUSINESS_ROLES=['factact_runtime','factact_oidc_session_minter',...EXECUTORS,'factact_identity_executor','factact_grant_executor','factact_portal_executor','factact_portal_runtime'];
 
 interface ManifestEntry{file:string;sha256:string}
 interface Manifest{applicationCommit:string;applicationTree:string;migrations:ManifestEntry[]}
 interface AclFunction{signature:string;owner:string;prosecdef:boolean;proconfig:string[]}
 interface IdentityExecutorLedger{role:string;functions:string[];runtimeExecute:string[];oidcExecute:string[];
   policies:string[];tablePrivileges:string[];columnPrivileges:string[]}
+interface PortalRoleLedger{role:string;functions:string[];execute:string[];policies:string[];tablePrivileges:string[];columnPrivileges:string[]}
 interface AclLedger{executorFunctions:AclFunction[];runtimeRpcSignatures:string[];
-  identityExecutor:IdentityExecutorLedger;grantExecutor:Omit<IdentityExecutorLedger,'oidcExecute'>}
+  identityExecutor:IdentityExecutorLedger;grantExecutor:Omit<IdentityExecutorLedger,'oidcExecute'>;portalExecutor:PortalRoleLedger;portalRuntime:PortalRoleLedger}
 export interface RunnerConfig{
   mode:'preflight'|'apply';environment:'hosted'|'isolated';databaseUrl:URL;password:string;
   project:string;instance:string;database:string;connectionName:string;
@@ -126,7 +127,9 @@ export async function readAclLedger(path:string){
     value.identityExecutor.columnPrivileges.length!==14||value.grantExecutor?.role!=='factact_grant_executor'||
     value.grantExecutor.functions.length!==EXPECTED.grantExecutorFunctions||
     value.grantExecutor.runtimeExecute.length!==2||value.grantExecutor.policies.length!==14||
-    value.grantExecutor.tablePrivileges.length!==0||value.grantExecutor.columnPrivileges.length!==98)
+    value.grantExecutor.tablePrivileges.length!==0||value.grantExecutor.columnPrivileges.length!==98||value.portalExecutor?.role!=='factact_portal_executor'||
+    value.portalRuntime?.role!=='factact_portal_runtime'||value.portalExecutor.functions.length!==14||value.portalRuntime.functions.length!==0||
+    value.portalExecutor.policies.length!==9||value.portalRuntime.policies.length!==11)
     throw Error('MIGRATION_GATE_ACL_LEDGER_INVALID');
   return value;
 }
@@ -211,15 +214,17 @@ export async function readDatabaseState(client:PoolClient,versions:string[]){
   const baseline=versions.slice(0,EXPECTED.baselineMigrationCount);
   if(history.length===baseline.length&&history.every((version,index)=>version===baseline[index])){
     const residue=(await client.query(`select
-      to_regrole('factact_grant_executor') is not null role_present,
-      exists(select 1 from pg_policies where policyname like 'grant_executor_%') policy_present,
-      exists(select 1 from pg_proc where proowner=coalesce(to_regrole('factact_grant_executor'),0::oid)) owned_present`)).rows[0];
+      (to_regrole('factact_portal_executor') is not null or to_regrole('factact_portal_runtime') is not null) role_present,
+      exists(select 1 from pg_policies where policyname like 'portal_executor_%' or policyname='portal_runtime_scope') policy_present,
+      exists(select 1 from pg_proc where proowner=coalesce(to_regrole('factact_portal_executor'),0::oid))
+      or exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='factact_private' and c.relname like 'portal_%')
+      or exists(select 1 from pg_attribute where attrelid='factact.request_push_subscriptions'::regclass and attname='portal_device_id' and not attisdropped) owned_present`)).rows[0];
     if(residue?.role_present||residue?.policy_present||residue?.owned_present)
-      throw Error('MIGRATION_GATE_GRANT_EXECUTOR_PARTIAL_STATE');
-    return {state:'BASELINE_74' as const,history};
+      throw Error('MIGRATION_GATE_PORTAL_PARTIAL_STATE');
+    return {state:'BASELINE_75' as const,history};
   }
   if(history.length===versions.length&&history.every((version,index)=>version===versions[index]))
-    return {state:'INSTALLED_75' as const,history};
+    return {state:'INSTALLED_76' as const,history};
   throw Error('MIGRATION_GATE_HISTORY_MISMATCH');
 }
 
@@ -381,11 +386,67 @@ async function grantReadback(client:PoolClient,ledger:AclLedger){
     grantPolicies:policies.length};
 }
 
-async function installedReadback(client:PoolClient,ledger:AclLedger,state:'BASELINE_74'|'INSTALLED_75'){
+export async function portalReadback(client:PoolClient,ledger:AclLedger){
+  for(const spec of [ledger.portalExecutor,ledger.portalRuntime]){
+    const role=spec.role,login=role==='factact_portal_runtime';
+    const catalog=(await client.query(`select r.rolcanlogin=$2 and not r.rolsuper and not r.rolbypassrls
+      and not r.rolcreaterole and not r.rolcreatedb and not r.rolreplication and not r.rolinherit safe,
+      (select count(*)::integer from pg_auth_members m where m.member=r.oid) inherits,
+      (select count(*)::integer from pg_auth_members m where m.roleid=r.oid) memberships,
+      (select count(*)::integer from pg_auth_members m join pg_roles g on g.oid=m.grantor
+       where m.roleid=r.oid and m.member='factact_migrator'::regrole and m.admin_option
+       and not m.set_option and not m.inherit_option and g.rolsuper) admin_only,
+      (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace
+       where c.relowner=r.oid and n.nspname in('factact','factact_private')) tables_owned
+      from pg_roles r where r.rolname=$1`,[role,login])).rows[0];
+    if(!catalog?.safe||catalog.inherits!==0||catalog.memberships!==1||catalog.admin_only!==1||catalog.tables_owned!==0)
+      throw Error('MIGRATION_GATE_PORTAL_ROLE_MISMATCH');
+    const functions=(await client.query(`select p.oid::regprocedure::text signature,p.prosecdef,p.proconfig,
+      has_function_privilege('public',p.oid,'EXECUTE') public_execute,
+      has_function_privilege('factact_oidc_session_minter',p.oid,'EXECUTE') oidc_execute,
+      has_function_privilege('factact_migrator',p.oid,'EXECUTE') migrator_execute,
+      has_function_privilege('factact_runtime',p.oid,'EXECUTE') internal_execute
+      from pg_proc p where p.proowner=to_regrole($1) order by 1`,[role])).rows;
+    const expectedInternal=new Set(['factact_private.portal_admin_contexts(text,uuid)',
+      'factact_private.portal_admin_invite(text,uuid,uuid,uuid,text,text,uuid,uuid,uuid)',
+      'factact_private.portal_admin_list(text,uuid)','factact_private.portal_admin_revoke(text,uuid,uuid)',
+      'factact_private.read_portal_push_device(uuid)']);
+    const same=(actual:string[],expected:string[])=>JSON.stringify(actual.sort())===JSON.stringify([...expected].sort());
+    if(!same(functions.map(x=>x.signature),spec.functions)||functions.some(x=>!x.prosecdef||
+      !x.proconfig?.includes('search_path=pg_catalog')||x.public_execute||x.oidc_execute||x.migrator_execute||
+      x.internal_execute!==expectedInternal.has(x.signature)))throw Error('MIGRATION_GATE_PORTAL_FUNCTION_ACL_MISMATCH');
+    const execute=(await client.query(`select p.oid::regprocedure::text signature from pg_proc p join pg_namespace n on n.oid=p.pronamespace
+      where n.nspname in('factact','factact_private') and has_function_privilege($1,p.oid,'EXECUTE') order by 1`,[role])).rows.map(x=>x.signature);
+    const policies=(await client.query(`select schemaname||'.'||tablename||'.'||policyname key from pg_policies where $1=any(roles) order by 1`,[role])).rows.map(x=>x.key);
+    const tablePrivileges=(await client.query(`select n.nspname||'.'||c.relname||':'||x.privilege_type key
+      from pg_class c join pg_namespace n on n.oid=c.relnamespace cross join lateral aclexplode(c.relacl) x
+      where c.relacl is not null and x.grantee=to_regrole($1) and n.nspname in('factact','factact_private') order by 1`,[role])).rows.map(x=>x.key);
+    const columnPrivileges=(await client.query(`select n.nspname||'.'||c.relname||'.'||a.attname||':'||x.privilege_type key
+      from pg_attribute a join pg_class c on c.oid=a.attrelid join pg_namespace n on n.oid=c.relnamespace
+      cross join lateral aclexplode(a.attacl) x where a.attacl is not null and x.grantee=to_regrole($1)
+      and not a.attisdropped and a.attnum>0 and n.nspname in('factact','factact_private') order by 1`,[role])).rows.map(x=>x.key);
+    if(!same(execute,spec.execute)||!same(policies,spec.policies)||!same(tablePrivileges,spec.tablePrivileges)||
+      !same(columnPrivileges,spec.columnPrivileges))throw Error('MIGRATION_GATE_PORTAL_ACL_MISMATCH');
+    const boundary=(await client.query(`select has_schema_privilege($1,'factact','CREATE') or
+      has_schema_privilege($1,'factact_private','CREATE') or pg_has_role('factact_runtime',$1,'SET') or
+      pg_has_role('factact_oidc_session_minter',$1,'SET') or pg_has_role('factact_migrator',$1,'SET') unsafe`,[role])).rows[0];
+    if(boundary?.unsafe!==false)throw Error('MIGRATION_GATE_PORTAL_ROLE_BOUNDARY_MISMATCH');
+  }
+  const privateBoundary=(await client.query(`select count(*)::integer as n,
+    bool_and(not exists(select 1 from unnest(array['public','factact_runtime','factact_oidc_session_minter','factact_portal_runtime']) caller
+      where has_table_privilege(caller,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+       or has_any_column_privilege(caller,c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))) safe
+    from pg_class c join pg_namespace n on n.oid=c.relnamespace
+    where n.nspname='factact_private' and c.relkind='r'
+      and c.relname in ('portal_identities','portal_challenges','portal_devices','portal_rate_windows')`)).rows[0];
+  if(privateBoundary?.n!==4||privateBoundary.safe!==true)throw Error('MIGRATION_GATE_PORTAL_PRIVATE_TABLE_BOUNDARY_MISMATCH');
+  return {portalExecutorFunctions:ledger.portalExecutor.functions.length,portalRuntimePolicies:ledger.portalRuntime.policies.length};
+}
+async function installedReadback(client:PoolClient,ledger:AclLedger,state:'BASELINE_75'|'INSTALLED_76'){
   const business=await businessReadback(client,ledger);
-  const identity={...business,...await identityReadback(client,ledger)};
-  if(state==='BASELINE_74')return identity;
-  return {...identity,...await grantReadback(client,ledger)};
+  const prior={...business,...await identityReadback(client,ledger),...await grantReadback(client,ledger)};
+  if(state==='BASELINE_75')return prior;
+  return {...prior,...await portalReadback(client,ledger)};
 }
 
 export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
@@ -416,17 +477,17 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
     client=await pool.connect();
     client.once('error',()=>abort.abort(Error('MIGRATION_DATABASE_CONNECTION_LOST')));
     const before=await acquireGate(client,verified.versions);
-    if(before.state==='BASELINE_74'||before.state==='INSTALLED_75')await installedReadback(client,ledger,before.state);
-    if(config.environment==='hosted'&&config.mode==='apply'&&before.state!=='BASELINE_74')
-      throw Error('MIGRATION_GATE_HOSTED_APPLY_REQUIRES_BASELINE_74');
+    if(before.state==='BASELINE_75'||before.state==='INSTALLED_76')await installedReadback(client,ledger,before.state);
+    if(config.environment==='hosted'&&config.mode==='apply'&&before.state!=='BASELINE_75')
+      throw Error('MIGRATION_GATE_HOSTED_APPLY_REQUIRES_BASELINE_75');
     if(config.mode==='apply'){
       await run(config.supabaseBin,['db','push',`--remote=${config.databaseUrl.toString()}`,
         '--include-all','--skip-vault','--yes','--workdir',dirname(dirname(config.migrationsPath))],
       cliEnv,false,abort.signal,config.cliTimeoutMs);
     }
     const after=await readDatabaseState(client,verified.versions);
-    if(config.mode==='apply'&&after.state!=='INSTALLED_75')throw Error('MIGRATION_GATE_APPLY_INCOMPLETE');
-    const readback=(after.state==='BASELINE_74'||after.state==='INSTALLED_75')?
+    if(config.mode==='apply'&&after.state!=='INSTALLED_76')throw Error('MIGRATION_GATE_APPLY_INCOMPLETE');
+    const readback=(after.state==='BASELINE_75'||after.state==='INSTALLED_76')?
       await installedReadback(client,ledger,after.state):null;
     if(abort.signal.aborted)throw abort.signal.reason;
     const evidence={result:'PASS',mode:config.mode,environment:config.environment,
