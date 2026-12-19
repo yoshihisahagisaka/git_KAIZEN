@@ -13,6 +13,40 @@ export interface GoogleIdentityProvider extends IdentityProvider {
   verifyConfirmedEmail(url: URL, login: LoginTransaction, expectedEmail: string): Promise<Identity & { verifiedEmail: string }>;
 }
 
+export type OidcCallbackErrorClassification=
+  'STATE_MISMATCH'|'NONCE_MISMATCH'|'PKCE_FAILURE'|'INVALID_GRANT'|'INVALID_CLIENT'|
+  'REDIRECT_URI_MISMATCH'|'TOKEN_ENDPOINT_ERROR'|'JWT_CLAIM_MISMATCH'|
+  'JWT_TIMESTAMP_ERROR'|'JWT_SIGNATURE_ERROR'|'NETWORK_OR_TIMEOUT'|'UNKNOWN';
+
+function errorChain(error:unknown){
+  const chain:unknown[]=[];
+  for(let current=error;current instanceof Error&&chain.length<5;current=current.cause)chain.push(current);
+  return chain;
+}
+
+export function classifyOidcCallbackError(error:unknown):OidcCallbackErrorClassification{
+  if(error instanceof oidc.ResponseBodyError){
+    if(error.error==='invalid_client')return 'INVALID_CLIENT';
+    if(error.error==='redirect_uri_mismatch')return 'REDIRECT_URI_MISMATCH';
+    if(error.error==='invalid_grant')return 'INVALID_GRANT';
+    return 'TOKEN_ENDPOINT_ERROR';
+  }
+  const chain=errorChain(error);
+  const codes=chain.map(item=>item instanceof Error&&'code' in item?String(item.code):'');
+  const messages=chain.map(item=>item instanceof Error?item.message:'');
+  if(messages.some(message=>message.includes('"state" response parameter')))return 'STATE_MISMATCH';
+  if(messages.some(message=>message.includes('ID Token "nonce"')))return 'NONCE_MISMATCH';
+  if(messages.some(message=>/pkce|code verifier/i.test(message)))return 'PKCE_FAILURE';
+  if(codes.includes('OAUTH_JWT_TIMESTAMP_CHECK_FAILED'))return 'JWT_TIMESTAMP_ERROR';
+  if(codes.includes('OAUTH_KEY_SELECTION_FAILED')||
+    messages.some(message=>message==='JWT signature verification failed'))return 'JWT_SIGNATURE_ERROR';
+  if(codes.includes('OAUTH_JWT_CLAIM_COMPARISON_FAILED'))return 'JWT_CLAIM_MISMATCH';
+  if(codes.some(code=>['OAUTH_TIMEOUT','OAUTH_ABORT'].includes(code))||
+    messages.some(message=>/timed out|fetch failed|network/i.test(message)))return 'NETWORK_OR_TIMEOUT';
+  if(error instanceof oidc.AuthorizationResponseError)return 'TOKEN_ENDPOINT_ERROR';
+  return 'UNKNOWN';
+}
+
 export function confirmedEmailIdentity(
   claims: { iss?: unknown; sub?: unknown; email?: unknown; email_verified?: unknown },
   expectedIssuer: string,
