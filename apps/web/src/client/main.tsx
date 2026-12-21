@@ -12,6 +12,7 @@ import {ProcedurePageAdmin} from './procedure-page-admin.js';
 import {RequestEntryPoint} from './service-request-ui.js';
 import { api } from './api.js';
 import {PortalLogin} from './portal-login.js';
+import {OperationalSetupUI} from './operational-setup-ui.js';
 import {PortalAdminUI} from './portal-admin-ui.js';
 import {clearRequestBadge} from './request-badge.js';
 import {forgetLocalPush} from './request-push-device.js';
@@ -119,16 +120,17 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
       setError('所属先を切り替えられませんでした。再読み込みしてログイン状態を確認してください。');
     } finally {setLoading(false);}
   }
-  return <main>
+  return <main className={session&&!external&&!portalPath&&session.operator.requestPortalOnly!==true?'internal-shell':undefined}>
     <header><strong>{brand}</strong><span>From Fact to Action.</span></header>
     {loading ? <p role="status">確認しています…</p> : error ? <p role="alert">{error}</p> : session ? <>
       <div className="account"><p>{session.operator.displayName} / {session.operator.tenantName}</p>
       {!external&&<SessionContextPicker key={`${session.operator.tenantId}:${session.operator.id}`} session={session} onSwitch={switchContext}/>}
       <button className="secondary" onClick={() => void logout()}>ログアウト</button></div>
       <RequestEntryPoint key={`requests:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} portalOnly={external||portalPath||session.operator.requestPortalOnly===true} initialId={/^\/requests\/([0-9a-f-]{36})$/i.exec(window.location.pathname)?.[1]??null}>
-      {!external&&portalAdmin&&<PortalAdminUI csrf={session.csrfToken}/>}
+      {!external&&session.operator.readAuthorityMode==='SCOPED'&&session.operator.requestPortalOnly!==true&&<OperationalSetupUI key={`setup:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}/>}
       <OperatorPolicyAdminUI key={`policy:${session.operator.tenantId}:${session.operator.id}`}
         csrf={session.csrfToken}/>
+      {!external&&portalAdmin&&<PortalAdminUI csrf={session.csrfToken}/>}
       {session.operator.readAuthorityMode==='INTERNAL_V1' && session.operator.roles.includes('ADMIN')&&
        <ProcedurePageAdmin key={`procedure:${session.operator.tenantId}:${session.operator.id}`}
         csrf={session.csrfToken}/>}

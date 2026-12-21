@@ -7,7 +7,7 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.device_work_field_observations',
     'factact.support_decisions', 'factact.knowledge_candidates', 'factact.support_work_records',
     'factact.scoped_actor_grants','factact_private.scoped_grant_approvers',
-    'factact_private.scoped_grant_management_requests', 'factact.service_request_channels', 'factact.service_request_participants', 'factact.service_requests', 'factact.service_request_updates', 'factact.service_request_notifications','factact.service_request_teams_recipients','factact.service_request_teams_intents','factact.service_request_teams_attempts','factact.contact_points','factact.support_inquiry_links','factact.public_support_receipts','factact.public_support_receipt_links','factact.request_push_subscriptions','factact.request_push_deliveries','factact.public_support_receipt_corrections','factact.initial_organization_import_requests','factact.contact_point_add_requests','factact.affiliated_person_add_requests','factact.contact_point_lifecycle_requests','factact.knowledge_candidate_reviews'];
+    'factact_private.scoped_grant_management_requests', 'factact.service_request_channels', 'factact.service_request_participants', 'factact.service_requests', 'factact.service_request_updates', 'factact.service_request_notifications','factact.service_request_teams_recipients','factact.service_request_teams_intents','factact.service_request_teams_attempts','factact.contact_points','factact.support_inquiry_links','factact.public_support_receipts','factact.public_support_receipt_links','factact.request_push_subscriptions','factact.request_push_deliveries','factact.public_support_receipt_corrections','factact.initial_organization_import_requests','factact.contact_point_add_requests','factact.affiliated_person_add_requests','factact.contact_point_lifecycle_requests','factact.knowledge_candidate_reviews','factact_private.internal_operator_invitations'];
   const { rows } = await pool.query<{ name: string }>(
     'select name from unnest($1::text[]) as name where to_regclass(name) is null', [required]);
   if (rows.length) throw new Error('Database migrations are incomplete. Run npm run db:migrate for the local database before starting FACTACT.');
@@ -30,12 +30,20 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.lock_service_request_context(uuid,uuid,uuid)',
     'factact_private.issue_scoped_actor_grant(text,uuid,uuid,uuid,uuid,text,uuid,uuid,text,text[],timestamp with time zone,timestamp with time zone,text)',
     'factact_private.revoke_scoped_actor_grant(text,uuid,uuid,text)',
-  ];
+      ];
   const missing=await pool.query('select name from unnest($1::text[]) as name where to_regprocedure(name) is null',[functions]);
   if(missing.rows.length)throw new Error('Database migrations are incomplete. Scoped Grant management functions are missing.');
   // S3c-1B must fail closed before serving HTTP if the exact Session wrappers
   // or their least-privilege function ACLs have not been migrated.
   const deviceFunctions=[
+    'factact_private.setup_admin_overview(text,uuid,uuid,text)',
+    'factact_private.setup_attach_recipient(text,uuid,uuid,uuid,uuid,text)',
+    'factact_private.setup_create_service(text,uuid,uuid,uuid,uuid,text,text,text,text)',
+    'factact_private.setup_register_party(text,uuid,uuid,text,text)',
+    'factact_private.setup_request_provider(text,uuid,uuid,uuid,uuid,uuid,boolean,boolean,boolean,boolean,text)',
+    'factact_private.setup_staff_invite(text,uuid,uuid,text,text,text)',
+    'factact_private.setup_staff_stop(text,uuid,uuid,boolean,text)',
+
     'factact.device_record_observation_session(text,jsonb)',
     'factact.device_propose_observation_session(text,uuid,text)',
     'factact.device_confirm_observation_session(text,uuid,text)',
@@ -65,5 +73,10 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
         from aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
         where acl.grantee=0 and acl.privilege_type='EXECUTE')
   `,[deviceFunctions]);
+  const claim=await pool.query(`select to_regprocedure('factact_private.setup_staff_claim(text,text,text)') is not null
+    and has_function_privilege('factact_oidc_session_minter', 'factact_private.setup_staff_claim(text,text,text)', 'EXECUTE')
+    and not has_function_privilege(current_user, 'factact_private.setup_staff_claim(text,text,text)', 'EXECUTE')
+    and not has_function_privilege('public', 'factact_private.setup_staff_claim(text,text,text)', 'EXECUTE') safe`);
+  if(claim.rows[0]?.safe!==true)throw new Error('Database migrations are incomplete. Internal Invitation ACL gate is missing.');
   if(gate.rows.length)throw new Error('Database migrations are incomplete. Device Session RPC/ACL gate is missing.');
 }

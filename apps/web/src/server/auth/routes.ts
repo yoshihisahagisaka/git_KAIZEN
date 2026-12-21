@@ -51,7 +51,10 @@ export function createAuthRouter(config: Config, store: IdentityStore, provider:
         stage:'VERIFY_CALLBACK',classification:classifyOidcCallbackError(error),correlationId:req.id}));
       res.status(401).send('ログインを確認できませんでした。'); return;
     }
-    const operator = await resolveActiveOperator(store, identity);
+    let operator = await resolveActiveOperator(store, identity);
+    // Only an explicitly approved, unexpired invitation may bind a new subject.
+    if(!operator && identity.verifiedInternalEmail && store.claimInternalInvitation &&
+      await store.claimInternalInvitation(identity)) operator=await resolveActiveOperator(store,identity);
     if (!operator) { res.status(403).send('利用可能なオペレーター登録がありません。'); return; }
     const previous: unknown = req.cookies?.[sessionCookie];
     if (typeof previous === 'string') await store.revokeSession(tokenHash(previous));

@@ -26,6 +26,8 @@ import { DomainError } from '../../../../packages/domain/src/join.js';
 import { ZodError } from 'zod';
 import { exploreRoutes, type ExploreServices } from './explore-routes.js';
 import { scopedSupportRoutes, type ScopedSupportReader } from './scoped-support-routes.js';
+import {operationalSetupRoutes} from './operational-setup-routes.js';
+import type {OperationalSetup} from './persistence/operational-setup.js';
 import {scopedGrantRoutes} from './scoped-grant-routes.js';
 import type {ScopedGrantManager} from './persistence/scoped-grant-manager.js';
 import {scopedRegistryRoutes,type ScopedRegistryReader} from './scoped-registry-routes.js';
@@ -35,7 +37,7 @@ import {operatorPolicyAdminRoutes} from './operator-policy-admin-routes.js';
 import type {OperatorPolicyAdmin} from './persistence/operator-policy-admin.js';
 import {deviceWorkObservationRoutes,type AuthenticatedDeviceWorkObservationStore} from './device-work-observation-routes.js';
 
-export function createApp(config: Config, store: IdentityStore, provider: IdentityProvider, logger: Logger, join?: JoinServices, support?: SupportServices, explore?: ExploreServices, scopedSupport?: ScopedSupportReader, scopedGrantManager?: ScopedGrantManager, scopedRegistry?: ScopedRegistryReader, registryEditCommands?: RegistryEditCommands, registryReview?: RegistryReviewReader, operatorPolicyAdmin?: OperatorPolicyAdmin, deviceWorkObservationStore?: AuthenticatedDeviceWorkObservationStore, procedurePageStore?: PgProcedurePageStore, serviceRequestStore?: PgServiceRequestStore, teamsDispatcher?: PgRequestTeamsDispatch, publicIntake?:{store:PgPublicSupportReceiptStore;deployment:PublicIntakeDeployment},requestPushStore?:PgRequestPushStore,portalAdmin?:Router) {
+export function createApp(config: Config, store: IdentityStore, provider: IdentityProvider, logger: Logger, join?: JoinServices, support?: SupportServices, explore?: ExploreServices, scopedSupport?: ScopedSupportReader, scopedGrantManager?: ScopedGrantManager, scopedRegistry?: ScopedRegistryReader, registryEditCommands?: RegistryEditCommands, registryReview?: RegistryReviewReader, operatorPolicyAdmin?: OperatorPolicyAdmin, deviceWorkObservationStore?: AuthenticatedDeviceWorkObservationStore, procedurePageStore?: PgProcedurePageStore, serviceRequestStore?: PgServiceRequestStore, teamsDispatcher?: PgRequestTeamsDispatch, publicIntake?:{store:PgPublicSupportReceiptStore;deployment:PublicIntakeDeployment},requestPushStore?:PgRequestPushStore,portalAdmin?:Router,operationalSetup?:OperationalSetup) {
   const app = express();
   app.disable('x-powered-by');
   app.use(helmet({ contentSecurityPolicy: { directives: { upgradeInsecureRequests: config.nodeEnv === 'production' ? [] : null } } }));
@@ -53,6 +55,7 @@ export function createApp(config: Config, store: IdentityStore, provider: Identi
   app.use(commandBoundary(config, store));
   app.get('/portal-mode',(_req,res)=>res.set('Cache-Control','no-store').json({external:false,admin:!!portalAdmin}));
   if(portalAdmin)app.use('/api',portalAdmin);
+  if(operationalSetup)app.use('/api',operationalSetupRoutes(operationalSetup));
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
   app.use(createAuthRouter(config, store, provider));
   if (join) app.use('/api',joinRoutes(join));

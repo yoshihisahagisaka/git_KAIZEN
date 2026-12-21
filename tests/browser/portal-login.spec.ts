@@ -52,3 +52,64 @@ test('external email flow and remembered-device restore preserve the requested p
  await expect(page.getByRole('heading',{name:'メールでログイン'})).toBeVisible();
  await page.reload();await expect(page.getByRole('heading',{name:'メールでログイン'})).toBeVisible();
 });
+// UI-only regression: keep the internal work screen usable without opening
+// customer invitation management. DB authorization is covered by Golden.
+test('internal owner sees compact collapsed invitation management only after authorized read',async({page})=>{
+ const operator={id:'20000000-0000-4000-8000-000000000001',tenantId:'10000000-0000-4000-8000-000000000001',displayName:'Synthetic Owner',tenantName:'Synthetic Tenant',roles:['ADMIN'],requestPortalOnly:false,readAuthorityMode:'SCOPED'};
+ let authorized=true,posts=0;
+ await page.setViewportSize({width:1920,height:1000});
+ await page.route('**/api/**',r=>{
+  if(r.request().method()!=='GET')posts++;
+  return r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}});
+ });
+ await page.route('**/portal-mode',r=>r.fulfill({json:{external:false,admin:true}}));
+ await page.route('**/api/session',r=>r.fulfill({json:{ok:true,data:{operator,csrfToken:'synthetic'}}}));
+ await page.route('**/api/session/contexts',r=>r.fulfill({json:{ok:true,data:{contexts:[]}}}));
+ await page.route('**/api/request-contexts',r=>r.fulfill({json:{ok:true,data:[]}}));
+ await page.route('**/api/admin/portal-identities',r=>authorized
+  ?r.fulfill({json:{ok:true,data:{items:[],contexts:[]}}})
+  :r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
+ await page.route('**/api/admin/operational-setup?*',r=>authorized
+  ?r.fulfill({json:{ok:true,data:{approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false}],organizations:[],services:[],invitations:[],contracts:[],recipients:[],grants:[],channels:[],participants:[]}}})
+  :r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
+ await page.goto(origin+'/');
+ const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
+ await expect(setup).toBeVisible();
+ await expect(setup).not.toHaveAttribute('open','');
+ await setup.locator('summary').first().click();
+ await setup.getByText('社内担当者登録・管理',{exact:true}).click();
+ await expect(setup.getByText('（自分・全体管理者）',{exact:false})).toBeVisible();
+ await setup.locator('summary').first().click();
+ const management=page.getByRole('region',{name:'外部利用者の招待・管理'});
+ const toggle=management.getByRole('button',{name:'招待・管理を開く'});
+ await expect(toggle).toHaveAttribute('aria-expanded','false');
+ await expect(management.getByLabel('氏名')).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'問い合わせ・対応状況'})).toBeVisible();
+ const shell=await page.locator('main.internal-shell').boundingBox();
+ expect(shell).not.toBeNull();
+ expect(shell!.width).toBeLessThanOrEqual(1440);
+ expect(shell!.x).toBeGreaterThan(0);
+ await toggle.click();
+ await expect(management.getByRole('button',{name:'閉じる'})).toHaveAttribute('aria-expanded','true');
+ await expect(management.getByLabel('氏名')).toBeVisible();
+ await expect(management.getByText('新規招待に利用できる顧客・契約がありません。',{exact:false})).toBeVisible();
+ await expect(management.getByRole('button',{name:'招待',exact:true})).toBeDisabled();
+ const form=await management.locator('form').boundingBox();
+ expect(form).not.toBeNull();
+ expect(form!.width).toBeLessThanOrEqual(820);
+ await page.setViewportSize({width:390,height:844});
+ await expect(management.getByLabel('氏名')).toBeVisible();
+ const mobileForm=await management.locator('form').boundingBox();
+ expect(mobileForm).not.toBeNull();
+ expect(mobileForm!.width).toBeLessThanOrEqual(390);
+ await management.getByRole('button',{name:'閉じる'}).click();
+ await expect(management.getByLabel('氏名')).toHaveCount(0);
+ authorized=false;
+ const response=page.waitForResponse(r=>r.url().endsWith('/api/admin/portal-identities')&&r.status()===403);
+ await page.reload();
+ await response;
+ await expect(page.getByRole('heading',{name:'問い合わせ・対応状況'})).toBeVisible();
+ await expect(management).toHaveCount(0);
+ await expect(setup).toHaveCount(0);
+ expect(posts).toBe(0);
+});

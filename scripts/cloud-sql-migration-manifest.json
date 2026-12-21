@@ -1,6 +1,6 @@
 {
-  "applicationCommit": "079c2f39010712d7a1ad4e5fb010a68f90089601",
-  "applicationTree": "a6b21a5f1d14c141ada19518112bd2833adc4659",
+  "applicationCommit": "991c583f3419fc451336d70a415864a534ad48fd",
+  "applicationTree": "e2fd4b44a2fe981b830506f80dbdb0cc57935c67",
   "migrations": [
     {"file":"20260909000100_platform_baseline.sql","sha256":"ffbbf3355fafc5ee437612c5f153f555cbe9e4e29f26acd3f661b5897e0f5bab"},
     {"file":"20260909000200_join_slice.sql","sha256":"ad9c5c93949f555dea4dd15e0d0461cd7da32c68bd36f6c68df71c0ee0fa5e9a"},
@@ -77,6 +77,7 @@
     {"file":"20261205000100_executor_function_acl_finalization.sql","sha256":"a21c026f0461fb29511c05f5bcc7df6dcbf6c043d8113389bb8d81843f30dc05"},
     {"file":"20261211000100_identity_session_executor_finalization.sql","sha256":"5454e612b18d0dff3e844164bc388c7a68edccb4161c81a04bfc533b2d2ff91e"},
     {"file":"20261212000100_grant_executor_finalization.sql","sha256":"8d93745444253908b94743fdd99b6d4787dc17dd5a68a9497ca8f37cea7c6570"},
-    {"file":"20261219000100_portal_email_identity.sql","sha256":"b74b5ccfdc43f0943309153c299fa2470e6e8ec17221fd14071d45e95b5a6d24"}
+    {"file":"20261219000100_portal_email_identity.sql","sha256":"b74b5ccfdc43f0943309153c299fa2470e6e8ec17221fd14071d45e95b5a6d24"},
+    {"file":"20261221000100_operational_setup.sql","sha256":"818a0c0e664239eb1095716957321ff6aedba63b752950e54109395760c3e6dd"}
   ]
 }

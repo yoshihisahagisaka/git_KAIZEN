@@ -1,6 +1,6 @@
 import type { Operator } from '../../domain/src/operator.js';
 
-export interface Identity { issuer: string; subject: string }
+export interface Identity { issuer: string; subject: string; verifiedInternalEmail?: string }
 export interface OperatorRef { tenantId: string; operatorId: string }
 export interface LoginTransaction { state: string; nonce: string; verifier: string }
 export interface SessionRef extends OperatorRef { csrfToken: string }
@@ -16,6 +16,7 @@ export interface IdentityStore {
   beginLogin(hash: string, login: LoginTransaction): Promise<void>;
   consumeLogin(hash: string): Promise<LoginTransaction | null>;
   resolveIdentity(identity: Identity): Promise<OperatorRef | null>;
+  claimInternalInvitation?(identity: Identity): Promise<boolean>;
   createSession(hash: string, ref: OperatorRef, csrfToken: string): Promise<void>;
   createVerifiedSession(hash: string, ref: OperatorRef, csrfToken: string, identity: Identity): Promise<void>;
   readSession(hash: string): Promise<SessionRef | null>;

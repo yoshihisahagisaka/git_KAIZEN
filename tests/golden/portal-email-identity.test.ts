@@ -57,9 +57,9 @@ beforeAll(async()=>{
 afterAll(async()=>{await pool?.end();await db?.close();},60_000);
 describe('external portal: existing session/request/push contract on PostgreSQL 17, no SUPERUSER migration',()=>{
  it('matches the fixed manifest and exact new Role/ACL ledger, denying Google and internal access',async()=>{
-  expect((await verifyMigrationManifest('scripts/cloud-sql-migration-manifest.json','supabase/migrations')).versions).toHaveLength(76);
+  expect((await verifyMigrationManifest('scripts/cloud-sql-migration-manifest.json','supabase/migrations')).versions).toHaveLength(77);
   const ledger=await readAclLedger('scripts/cloud-sql-migration-acl-ledger.json');
-  const c=await db.migrator.connect();try{expect(await portalReadback(c,ledger)).toEqual({portalExecutorFunctions:14,portalRuntimePolicies:11});}finally{c.release();}
+  const c=await db.migrator.connect();try{expect(await portalReadback(c,ledger,true)).toEqual({portalExecutorFunctions:14,portalRuntimePolicies:11,setupExecutorFunctions:8,setupPolicies:11});}finally{c.release();}
   await expect(pool.query('select * from factact.work')).rejects.toMatchObject({code:'42501'});
   await expect(pool.query('select * from factact_private.portal_devices')).rejects.toMatchObject({code:'42501'});
   await expect(pool.query('select factact_private.portal_admin_list($1,$2)',[ownerHash,tenant])).rejects.toMatchObject({code:'42501'});

@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { PgExploreSearchUnitOfWork } from './persistence/explore-repository.js';
 import { ExploreQueries } from '../../../../packages/application/src/explore-queries.js';
 import { PgScopedAccessReader } from './persistence/scoped-access-reader.js';
+import {PgOperationalSetup} from './persistence/operational-setup.js';
 import {PgScopedGrantManager} from './persistence/scoped-grant-manager.js';
 import {RegistryEditCommands} from '../../../../packages/application/src/registry-edit-commands.js';
 import {PgRegistryEditStore} from './persistence/registry-edit-store.js';
@@ -62,7 +63,7 @@ async function main() {
       {queries:new ExploreQueries(exploreUow)},scopedReader,new PgScopedGrantManager(pool),scopedReader,
       new RegistryEditCommands(new PgRegistryEditStore(pool)),new PgRegistryReviewReader(pool),
       new PgOperatorPolicyAdmin(pool),new PgDeviceWorkObservationSessionStore(pool),
-      new PgProcedurePageStore(pool),requests,new PgRequestTeamsDispatch(pool,loadTeamsDeployment(process.env,config.origin)),publicDeployment?{store:new PgPublicSupportReceiptStore(pool),deployment:publicDeployment}:undefined,pushSubscriptions,createPortalAdminRouter(pool,process.env,config.origin));
+      new PgProcedurePageStore(pool),requests,new PgRequestTeamsDispatch(pool,loadTeamsDeployment(process.env,config.origin)),publicDeployment?{store:new PgPublicSupportReceiptStore(pool),deployment:publicDeployment}:undefined,pushSubscriptions,createPortalAdminRouter(pool,process.env,config.origin),new PgOperationalSetup(pool));
     const server = app.listen(config.port, () => logger.info({ port: config.port }, 'FACTACT listening'));
     const shutdown = () => {
       server.close(() => { void Promise.all([pool.end(), oidcSessionPool.end()]); });

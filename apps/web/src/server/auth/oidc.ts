@@ -84,7 +84,9 @@ export async function createGoogleProvider(config: Config): Promise<GoogleIdenti
     },
     async verifyCallback(url, login) {
       const claims = await verifiedClaims(url, login);
-      return { issuer: claims.iss, subject: claims.sub };
+      const verifiedInternalEmail=claims.email_verified===true && claims.hd==='atlib.jp' &&
+        typeof claims.email==='string' && /^[^\s@,;<>]+@atlib[.]jp$/i.test(claims.email) ? claims.email.toLowerCase():undefined;
+      return { issuer: claims.iss, subject: claims.sub, ...(verifiedInternalEmail?{verifiedInternalEmail}:{}) };
     },
     async verifyConfirmedEmail(url, login, expectedEmail) {
       return confirmedEmailIdentity(await verifiedClaims(url, login), config.issuer, expectedEmail);
