@@ -21,7 +21,7 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
   beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});},60_000);
   afterAll(async()=>{await db?.close();},60_000);
 
-  it('applies all 73 migrations with a non-superuser and leaves exact startup boundaries',async()=>{
+  it('applies all 77 migrations with a non-superuser and leaves exact startup boundaries',async()=>{
     expect(await aclSummary(db)).toEqual({owned:49,public_execute:0,runtime_execute:27});
     await assertRuntimeRole(db.runtime);
     await assertOidcSessionMinterRole(db.oidc);
@@ -53,13 +53,32 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
       migrationAsNonSuperuser:true});
     try{
       expect(await aclSummary(legacy)).toEqual({owned:49,public_execute:31,runtime_execute:38});
-      await expect(assertSchemaReady(legacy.runtime)).rejects.toThrow(
-        'Database migrations are incomplete. Device Session RPC/ACL gate is missing.');
+      const incomplete='Database migrations are incomplete. Run npm run db:migrate for the local database before starting FACTACT.';
+      await expect(assertSchemaReady(legacy.runtime)).rejects.toThrow(incomplete);
       const sql=await readFile(`supabase/migrations/${finalization}`,'utf8');
       await legacy.migrator.query(sql);
       expect(await aclSummary(legacy)).toEqual({owned:49,public_execute:0,runtime_execute:27});
       await assertRuntimeRole(legacy.runtime);
       await assertOidcSessionMinterRole(legacy.oidc);
+      // The ACL repair at migration 73 must not bypass the current schema gate.
+      await expect(assertSchemaReady(legacy.runtime)).rejects.toThrow(incomplete);
+      for(const name of [
+        '20261211000100_identity_session_executor_finalization.sql',
+        '20261212000100_grant_executor_finalization.sql',
+        '20261219000100_portal_email_identity.sql',
+        '20261221000100_operational_setup.sql',
+      ])await legacy.migrator.query(await readFile(`supabase/migrations/${name}`,'utf8'));
+      await assertSchemaReady(legacy.runtime);
+      // On the complete schema, the original Device Session gate must still
+      // reject a PUBLIC EXECUTE regression on an existing Session wrapper.
+      await legacy.admin.query('grant execute on function factact.device_record_observation_session(text,jsonb) to public');
+      try{
+        await expect(assertSchemaReady(legacy.runtime)).rejects.toThrow(
+          'Database migrations are incomplete. Device Session RPC/ACL gate is missing.');
+      }finally{
+        await legacy.admin.query('revoke execute on function factact.device_record_observation_session(text,jsonb) from public');
+      }
+      expect(await aclSummary(legacy)).toEqual({owned:49,public_execute:0,runtime_execute:27});
       await assertSchemaReady(legacy.runtime);
     }finally{await legacy.close();}
   },60_000);
