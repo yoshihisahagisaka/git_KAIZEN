@@ -354,7 +354,7 @@ test('independent Registry reviewer confirms Person correction in one click with
     where id=$2`,[ids.operator,grantId]);
   await login(page);
   await expect(page.locator('.scoped-work-button')).toHaveCount(0);
-  const review=page.getByRole('region',{name:'Registry確認待ち'});
+  const review=page.getByRole('region',{name:'顧客情報の変更申請'});
   await review.getByRole('button',{name:'確認する'}).click();
   await expect(review).toContainText('田中 一郎');
   await expect(review).toContainText('田中 太郎');
@@ -377,7 +377,7 @@ test('revoked reviewer cannot confirm an already displayed proposal and sees ref
   const {changeId}=await pendingRegistryChange();
   const reviewGrant=await grantRegistryA(['REVIEW','APPROVE']);
   await login(page);
-  const review=page.getByRole('region',{name:'Registry確認待ち'});
+  const review=page.getByRole('region',{name:'顧客情報の変更申請'});
   await review.getByRole('button',{name:'確認する'}).click();
   await expect(review).toContainText('田中 太郎');
   await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',
@@ -394,7 +394,7 @@ test('REVIEW-only user can return with a real reason and does not update Person'
   const {changeId}=await pendingRegistryChange();
   await grantRegistryA(['REVIEW']);
   await login(page);
-  const review=page.getByRole('region',{name:'Registry確認待ち'});
+  const review=page.getByRole('region',{name:'顧客情報の変更申請'});
   await review.getByRole('button',{name:'確認する'}).click();
   await expect(review).toContainText('田中 太郎');
   await expect(review.getByRole('button',{name:'確認して確定'})).toHaveCount(0);

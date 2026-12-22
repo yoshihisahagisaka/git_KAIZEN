@@ -5,6 +5,9 @@ import type {SetupOverview} from '../server/persistence/operational-setup.js';
 const base='/api/admin/operational-setup';
 const ops=['READ','CREATE','UPDATE','REVIEW','APPROVE'] as const;
 const labels:Record<string,string>={READ:'参照',CREATE:'登録',UPDATE:'更新',REVIEW:'確認',APPROVE:'承認',SUPPORT:'問い合わせ・対応',REGISTRY:'顧客情報',PROCEDURE:'手順書',KNOWLEDGE:'ナレッジ',SERVICE:'サービス全体',SERVICE_RECIPIENT:'指定顧客',WORK:'指定案件'};
+// The existing service initializer creates only the fixed helpdesk contract
+// profile. Keep the profile explicit; never use it as a default for other contracts.
+const helpdeskBasis='ヘルプデスク初期契約プロファイル（会社PCの調達・割当業務は対象外）の登録時確認';
 const id=()=>crypto.randomUUID();
 function value(f:FormData,k:string){return String(f.get(k)??'').trim();}
 function reason(){return <label>設定理由（承認済みの契約・担当範囲）<input name="reason" required maxLength={1000}/></label>;}
@@ -41,31 +44,33 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
   <form onSubmit={submit(()=>setSearch(query))}><label>企業検索（最大200件）<input value={query} onChange={e=>setQuery(e.target.value)}/></label><button className="secondary">検索</button></form>
   <fieldset disabled={busy||loadedService!==service}>
    <details><summary>サービス・契約登録</summary>
-    <form className="request-portal" onSubmit={submit(f=>void send(base+'/party',{id:id(),name:value(f,'name'),reason:value(f,'reason')},'契約当事者の登録'))}>
-     <label>新規契約当事者（提供企業または契約企業）<input name="name" required maxLength={200}/></label>
-     {reason()}<button>契約当事者を登録</button>
-    </form>
+    <p>既存の契約企業を選択するか、新規契約企業名を入力してください。新規企業はサービスと同時に登録されます。</p>
     <form className="request-portal" onSubmit={submit(f=>{
      const org=value(f,'organizationId'),newOrg=value(f,'newOrganization');
      if((!org&&!newOrg)||(org&&newOrg)){setError('既存契約企業または新規契約企業のどちらか一方をご指定ください。');return;}
      const serviceId=id();
-     void send(base+'/service',{serviceId,contractId:id(),organizationId:org||id(),newOrganization:newOrg||null,name:value(f,'name'),pcBasis:value(f,'pcBasis'),reason:value(f,'reason')},'新規サービス・初期契約の登録',()=>setService(serviceId));
+     void send(base+'/service',{serviceId,contractId:id(),organizationId:org||id(),newOrganization:newOrg||null,name:value(f,'name'),pcBasis:helpdeskBasis,reason:'新規サービス・ヘルプデスク初期契約の登録'},'新規サービス・ヘルプデスク初期契約（会社PCの調達・割当は対象外、自己レビュー不可）の登録',()=>setService(serviceId));
     })}>
      <label>サービス名<input name="name" required maxLength={200}/></label>
      <label>既存契約企業<select name="organizationId"><option value="">選択してください</option>{organizationOptions(data)}</select></label>
      <label>新規契約企業名（既存企業がない場合のみ）<input name="newOrganization" maxLength={200}/></label>
-     <p>初期契約：ヘルプデスク対応。会社PCの調達・割当業務は契約範囲外、自己レビュー不可。</p>
-     <label>PC調達が契約範囲外である根拠<input name="pcBasis" required maxLength={1000}/></label>
-     {reason()}<button>サービス登録</button>
+     <p>この登録はヘルプデスク初期契約専用です。会社PCの調達・割当業務が対象外で、自己レビュー不可の承認済み契約に限り使用してください。</p>
+     <button>サービス登録</button>
     </form>
     <label>既存サービス<select aria-label="管理対象サービス" value={service} onChange={e=>{setService(e.target.value);setContract('');}}><option value="">選択してください</option>{data.services.map(s=><option key={s.id} value={s.id}>{s.name}（{s.status}）</option>)}</select></label>
+    <details><summary>契約企業・提供企業のみ追加（サービス登録なし）</summary>
+     <form className="request-portal" onSubmit={submit(f=>void send(base+'/party',{id:id(),name:value(f,'name'),reason:'契約企業・提供企業の新規登録'},'契約当事者の登録'))}>
+      <label>新規契約当事者（提供企業または契約企業）<input name="name" required maxLength={200}/></label>
+      <button>契約当事者を登録</button>
+     </form>
+    </details>
    </details>
    <details><summary>社内担当者登録・管理</summary>
-    <form className="request-portal" onSubmit={submit(f=>void send(base+'/invite',{id:id(),email:value(f,'email'),name:value(f,'name'),reason:value(f,'reason')},'社内担当者の招待'))}>
+    <form className="request-portal" onSubmit={submit(f=>void send(base+'/invite',{id:id(),email:value(f,'email'),name:value(f,'name'),reason:'社内担当者の新規招待'},'社内担当者の招待'))}>
      <label>氏名<input name="name" required maxLength={500}/></label>
      <label>atLIBメール<input type="email" name="email" required/></label>
      <p>招待後24時間以内に本人が内部入口へGoogleログインします。IAP許可は既存の管理手順で個別設定してください。自動メール送信・業務権限付与は行いません。</p>
-     {reason()}<button>招待登録</button>
+     <button>招待登録</button>
     </form>
     {data.actors.map(a=><div key={a.id}><strong>{a.name}</strong> / {a.email} / {a.status}{a.id===data.approverId?'（自分・全体管理者）':''}
      {a.canStop&&a.status==='ACTIVE'&&<form onSubmit={submit(f=>void send(base+'/stop',{id:a.id,cancelInvite:false,reason:value(f,'reason')},a.name+'の利用停止'))}>{reason()}<button className="secondary">停止</button></form>}</div>)}

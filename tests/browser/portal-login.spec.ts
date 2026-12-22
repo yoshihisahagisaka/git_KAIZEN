@@ -113,3 +113,67 @@ test('internal owner sees compact collapsed invitation management only after aut
  await expect(setup).toHaveCount(0);
  expect(posts).toBe(0);
 });
+
+// Existing API contract remains unchanged: ordinary creation supplies its
+// audit reason automatically, and explicitly confirms the fixed contract profile.
+test('operational setup registers without manual audit reasons for ordinary creation',async({page})=>{
+ const operator={id:'20000000-0000-4000-8000-000000000001',tenantId:'10000000-0000-4000-8000-000000000001',displayName:'Synthetic Owner',tenantName:'Synthetic Tenant',roles:['ADMIN'],requestPortalOnly:false,readAuthorityMode:'SCOPED'};
+ const writes:{path:string;body:Record<string,unknown>}[]=[];
+ const services:{id:string;name:string;organizationId:string;status:string}[]=[];
+ const dialogs:string[]=[];
+ await page.route('**/api/**',r=>r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
+ await page.route('**/portal-mode',r=>r.fulfill({json:{external:false,admin:true}}));
+ await page.route('**/api/session',r=>r.fulfill({json:{ok:true,data:{operator,csrfToken:'synthetic'}}}));
+ await page.route('**/api/session/contexts',r=>r.fulfill({json:{ok:true,data:{contexts:[]}}}));
+ await page.route('**/api/request-contexts',r=>r.fulfill({json:{ok:true,data:[]}}));
+ await page.route('**/api/admin/portal-identities',r=>r.fulfill({json:{ok:true,data:{items:[],contexts:[]}}}));
+ await page.route('**/api/admin/operational-setup?*',r=>r.fulfill({json:{ok:true,data:{
+  approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false},
+   {id:'20000000-0000-4000-8000-000000000002',name:'Synthetic Staff',email:'staff@atlib.jp',status:'ACTIVE',canStop:true}],
+  organizations:[],services,invitations:[],contracts:[],recipients:[],grants:[],channels:[],participants:[]}}}));
+ await page.route(/\/api\/admin\/operational-setup\/(party|service|invite)$/,r=>{
+  const path=new URL(r.request().url()).pathname;
+  const body=r.request().postDataJSON() as Record<string,unknown>;
+  writes.push({path,body});
+  if(path.endsWith('/service'))services.push({id:String(body.serviceId),name:String(body.name),
+   organizationId:String(body.organizationId),status:'ACTIVE'});
+  return r.fulfill({json:{ok:true,data:{id:body.serviceId??body.id}}});
+ });
+ page.on('dialog',d=>{dialogs.push(d.message());void d.accept();});
+ await page.goto(origin+'/');
+ const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
+ await expect(setup).toBeVisible();
+ await setup.locator('summary').first().click();
+ await setup.getByText('サービス・契約登録',{exact:true}).click();
+ const serviceForm=setup.locator('form').filter({has:page.getByLabel('サービス名',{exact:true})});
+ await expect(serviceForm.locator('input[name="pcBasis"],input[name="reason"]')).toHaveCount(0);
+ await serviceForm.getByLabel('サービス名',{exact:true}).fill('Synthetic Helpdesk');
+ await serviceForm.getByLabel('新規契約企業名（既存企業がない場合のみ）').fill('Synthetic Company');
+ await serviceForm.getByRole('button',{name:'サービス登録',exact:true}).click();
+ await expect.poll(()=>writes.length).toBe(1);
+ expect(writes[0]!.path).toBe('/api/admin/operational-setup/service');
+ expect(writes[0]!.body).toEqual(expect.objectContaining({
+  name:'Synthetic Helpdesk',newOrganization:'Synthetic Company',
+  pcBasis:'ヘルプデスク初期契約プロファイル（会社PCの調達・割当業務は対象外）の登録時確認',
+  reason:'新規サービス・ヘルプデスク初期契約の登録'}));
+ expect(dialogs[0]).toContain('会社PCの調達・割当は対象外、自己レビュー不可');
+ await setup.getByText('契約企業・提供企業のみ追加（サービス登録なし）',{exact:true}).click();
+ const partyForm=setup.locator('form').filter({has:page.getByLabel('新規契約当事者（提供企業または契約企業）')});
+ await expect(partyForm.locator('input[name="reason"]')).toHaveCount(0);
+ await partyForm.getByLabel('新規契約当事者（提供企業または契約企業）').fill('Synthetic Provider');
+ await partyForm.getByRole('button',{name:'契約当事者を登録',exact:true}).click();
+ await expect.poll(()=>writes.length).toBe(2);
+ expect(writes[1]!.path).toBe('/api/admin/operational-setup/party');
+ expect(writes[1]!.body).toEqual(expect.objectContaining({name:'Synthetic Provider',reason:'契約企業・提供企業の新規登録'}));
+ await setup.getByText('社内担当者登録・管理',{exact:true}).click();
+ const inviteForm=setup.locator('form').filter({has:page.getByLabel('atLIBメール')});
+ await expect(inviteForm.locator('input[name="reason"]')).toHaveCount(0);
+ await inviteForm.getByLabel('氏名',{exact:true}).fill('Synthetic Invitee');
+ await inviteForm.getByLabel('atLIBメール').fill('invitee@atlib.jp');
+ await inviteForm.getByRole('button',{name:'招待登録',exact:true}).click();
+ await expect.poll(()=>writes.length).toBe(3);
+ expect(writes[2]!.path).toBe('/api/admin/operational-setup/invite');
+ expect(writes[2]!.body).toEqual(expect.objectContaining({name:'Synthetic Invitee',email:'invitee@atlib.jp',reason:'社内担当者の新規招待'}));
+ const stopForm=setup.locator('form').filter({has:page.getByRole('button',{name:'停止',exact:true})});
+ await expect(stopForm.locator('input[name="reason"]')).toHaveAttribute('required','');
+});
