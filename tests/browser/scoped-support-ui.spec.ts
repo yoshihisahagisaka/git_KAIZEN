@@ -33,12 +33,16 @@ const tenantB='10000000-0000-4000-8000-000000000095';
 const actorB='20000000-0000-4000-8000-000000000096';
 const now='2026-11-09T00:00:00.000Z';
 const internal:Operator={id:ids.operator,tenantId:ids.tenant,displayName:'Internal',tenantName:'Development',roles:['ADMIN','OPERATOR','REVIEWER']};
-let db:Awaited<ReturnType<typeof testDatabase>>,server:Server,origin:string;
+let db:Awaited<ReturnType<typeof testDatabase>>,server:Server|undefined,origin:string;
+let closeDatabase:(()=>Promise<void>)|undefined;
 let commands:SupportCommands,workA:string,workB:string,grantId:string;
 
 test.use({timezoneId:'Asia/Tokyo'});
-test.beforeAll(async()=>{
-  db=await testDatabase();const port=await freePort();origin=`http://127.0.0.1:${port}`;
+// Each test owns the existing disposable database and HTTP server. Unfinished
+// reads from an earlier page must not race TRUNCATE on a shared fixture.
+test.beforeEach(async()=>{
+  db=await testDatabase();closeDatabase=db.close;
+  const port=await freePort();origin=`http://127.0.0.1:${port}`;
   const config:Config={nodeEnv:'test',port,origin,databaseUrl:'postgresql://test-only',
     oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,
     issuer:'https://accounts.google.com',clientId:'test-only',clientSecret:'test-only',redirectUri:`${origin}/auth/callback`};
@@ -61,12 +65,14 @@ test.beforeAll(async()=>{
     new PgRegistryReviewReader(db.runtime));
   server=await new Promise<Server>(resolve=>{const s=app.listen(port,'127.0.0.1',()=>resolve(s));});
 });
-test.afterAll(async()=>{
-  if(server)await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
-  await db?.close();
+test.afterEach(async()=>{
+  const currentServer=server,close=closeDatabase;
+  server=undefined;closeDatabase=undefined;
+  try{
+    if(currentServer)await new Promise<void>((resolve,reject)=>currentServer.close(error=>error?reject(error):resolve()));
+  }finally{await close?.();}
 });
 test.beforeEach(async()=>{
-  await db.reset();
   await db.admin.query("insert into factact.organizations(id,tenant_id,name,status) values($1,$2,'Customer B confidential','ACTIVE')",[companyB,ids.tenant]);
   await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'external-ui@example.invalid','External reader','ACTIVE')",[scopedActor,ids.tenant]);
   // Even all three legacy Roles do not turn the SCOPED Actor into INTERNAL_V1.
@@ -302,8 +308,10 @@ test('revoked UPDATE/READ grant denies an open form and removes the Work after r
   await form.getByLabel('対応内容').fill('Should not be persisted');
   await form.getByLabel('次回確認予定').fill('2026-11-12T15:00');
   await form.getByRole('button',{name:'対応を記録'}).click();
-  await expect(page.getByRole('alert')).toContainText('記録できませんでした');
-  await page.getByRole('button',{name:'最新情報を確認'}).click();
+  const writeError=page.getByRole('region',{name:'選択した対応の詳細'})
+    .getByRole('alert').filter({hasText:'記録できませんでした'});
+  await expect(writeError).toBeVisible();
+  await writeError.getByRole('button',{name:'最新情報を確認'}).click();
   await expect(page.getByText('現在、閲覧できる対応はありません。')).toBeVisible();
   await expect(form).toHaveCount(0);
   expect((await page.request.get(`${origin}/api/scoped/support-work/${workA}`)).status()).toBe(404);
