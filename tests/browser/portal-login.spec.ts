@@ -175,5 +175,70 @@ test('operational setup registers without manual audit reasons for ordinary crea
  expect(writes[2]!.path).toBe('/api/admin/operational-setup/invite');
  expect(writes[2]!.body).toEqual(expect.objectContaining({name:'Synthetic Invitee',email:'invitee@atlib.jp',reason:'社内担当者の新規招待'}));
  const stopForm=setup.locator('form').filter({has:page.getByRole('button',{name:'停止',exact:true})});
- await expect(stopForm.locator('input[name="reason"]')).toHaveAttribute('required','');
+ await expect(stopForm.locator('input[name="reason"]')).toHaveCount(0);
+});
+
+test('operational setup selects current contract and issues explicitly chosen business permissions',async({page})=>{
+ const operator={id:'20000000-0000-4000-8000-000000000001',tenantId:'10000000-0000-4000-8000-000000000001',displayName:'Synthetic Owner',tenantName:'Synthetic Tenant',roles:['ADMIN'],requestPortalOnly:false,readAuthorityMode:'SCOPED'};
+ const service={id:'30000000-0000-4000-8000-000000000001',name:'Synthetic Helpdesk',organizationId:'40000000-0000-4000-8000-000000000001',status:'ACTIVE'};
+ const contract={id:'50000000-0000-4000-8000-000000000001',version:1,status:'ACTIVE',effective:true,effectiveFrom:'2026-01-01T00:00:00Z',effectiveTo:null};
+ const writes:Record<string,unknown>[]=[];const dialogs:string[]=[];
+ let failAt=0,accept=true;
+ await page.route('**/api/**',r=>r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
+ await page.route('**/portal-mode',r=>r.fulfill({json:{external:false,admin:true}}));
+ await page.route('**/api/session',r=>r.fulfill({json:{ok:true,data:{operator,csrfToken:'synthetic'}}}));
+ await page.route('**/api/session/contexts',r=>r.fulfill({json:{ok:true,data:{contexts:[]}}}));
+ await page.route('**/api/request-contexts',r=>r.fulfill({json:{ok:true,data:[]}}));
+ await page.route('**/api/admin/portal-identities',r=>r.fulfill({json:{ok:true,data:{items:[],contexts:[]}}}));
+ await page.route('**/api/admin/operational-setup?*',r=>{
+  const active=new URL(r.request().url()).searchParams.get('serviceId')===service.id;
+  return r.fulfill({json:{ok:true,data:{approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false}],
+   organizations:[{id:service.organizationId,name:'Synthetic Company'}],services:[service],invitations:[],contracts:active?[contract]:[],recipients:[],grants:[],channels:[],participants:[]}}});
+ });
+ await page.route('**/api/admin/scoped-grants',r=>{
+  writes.push(r.request().postDataJSON());
+  return r.fulfill(writes.length===failAt?{status:409,json:{ok:false,error:{code:'CONFLICT',message:'Synthetic conflict'}}}:{json:{ok:true,data:{}}});
+ });
+ page.on('dialog',d=>{dialogs.push(d.message());void(accept?d.accept():d.dismiss());});
+ await page.goto(origin+'/');
+ const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
+ await setup.locator('summary').first().click();
+ await setup.getByLabel('管理対象サービス').selectOption(service.id);
+ await setup.getByText('サービス対象・業務権限割当て',{exact:true}).click();
+ await expect(setup.getByLabel('適用する契約')).toHaveValue(contract.id);
+ await expect(setup.locator('input[name="reason"]')).toHaveCount(0);
+ await expect(setup.getByRole('checkbox',{name:'問い合わせ・対応 参照',exact:true})).not.toBeChecked();
+ await expect(setup.getByRole('checkbox',{name:'顧客情報 承認',exact:true})).not.toBeChecked();
+ const form=setup.locator('form').filter({has:page.getByRole('button',{name:'業務権限を発行',exact:true})});
+ async function select(){
+  await form.getByLabel('担当者').selectOption(operator.id);
+  await form.getByLabel('対象範囲').selectOption('SERVICE');
+  await form.getByRole('checkbox',{name:'問い合わせ・対応 参照',exact:true}).check();
+  await form.getByRole('checkbox',{name:'問い合わせ・対応 登録',exact:true}).check();
+  await form.getByRole('checkbox',{name:'顧客情報 参照',exact:true}).check();
+ }
+ await select();accept=false;
+ await form.getByRole('button',{name:'業務権限を発行',exact:true}).click();
+ expect(writes).toHaveLength(0);
+ accept=true;
+ await form.getByRole('button',{name:'業務権限を発行',exact:true}).click();
+ await expect(setup.getByRole('status')).toContainText('業務権限の発行を完了');
+ expect(writes).toHaveLength(2);
+ expect(writes[0]).toEqual(expect.objectContaining({actorOperatorId:operator.id,serviceId:service.id,contractProfileId:contract.id,scope:{kind:'SERVICE'},objectKind:'SUPPORT',operations:['READ','CREATE'],effectiveUntil:null,reason:'管理画面で明示選択した業務権限の発行'}));
+ expect(writes[1]).toEqual(expect.objectContaining({actorOperatorId:operator.id,serviceId:service.id,contractProfileId:contract.id,scope:{kind:'SERVICE'},objectKind:'REGISTRY',operations:['READ'],effectiveFrom:writes[0]!.effectiveFrom}));
+ expect(writes[0]!.requestId).not.toBe(writes[1]!.requestId);
+ expect(dialogs[1]).toContain('Synthetic Helpdesk');
+ expect(dialogs[1]).toContain('問い合わせ・対応：参照・登録');
+ expect(dialogs[1]).toContain('顧客情報：参照');
+ await select();
+ await form.getByRole('checkbox',{name:'手順書 参照',exact:true}).check();
+ failAt=4;
+ await form.getByRole('button',{name:'業務権限を発行',exact:true}).click();
+ await expect(setup.getByRole('alert')).toContainText('完了確認済み：問い合わせ・対応。未確定：顧客情報。未実行：手順書');
+ expect(writes).toHaveLength(4);
+ await setup.getByText('顧客からの対応依頼（受付・返信担当者）',{exact:true}).click();
+ await expect(setup.getByText('社内の業務権限とは別の設定',{exact:false})).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
+ await expect(form.getByRole('checkbox',{name:'問い合わせ・対応 参照',exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

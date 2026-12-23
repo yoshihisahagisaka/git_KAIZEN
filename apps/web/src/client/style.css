@@ -254,3 +254,12 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; }
 @media(max-width:600px){.request-portal{padding:12px;}.request-portal article,.request-portal .card{padding:14px;}.request-portal button{min-height:44px;}.request-portal h1{font-size:23px;}.request-launch{padding:4px 12px;}}
 
 .teams-roster {margin:16px 0!important;padding:12px!important;border:1px solid #d5e1e3!important;border-radius:6px;}.teams-roster legend{font-weight:600;}.teams-roster-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}.teams-roster-grid label{margin:0;display:flex;align-items:center;min-height:44px;overflow-wrap:anywhere;}.teams-roster-grid input{width:20px;height:20px;flex:none;}@media(max-width:600px){.teams-roster-grid{grid-template-columns:1fr;}}
+
+/* Service-scoped grant selection: keep the matrix local on narrow screens. */
+.policy-admin > fieldset {min-width:0;}
+.setup-grant-matrix {overflow-x:auto;min-width:0;max-width:100%;margin:16px 0;}
+.setup-grant-matrix table {width:100%;min-width:460px;border-collapse:collapse;background:white;}
+.setup-grant-matrix caption {text-align:left;font-weight:600;padding:0 0 8px;}
+.setup-grant-matrix th,.setup-grant-matrix td {border:1px solid #c5d7da;padding:10px 8px;text-align:center;}
+.setup-grant-matrix th:first-child {text-align:left;}
+.setup-grant-matrix input[type=checkbox] {margin:0;width:20px;height:20px;vertical-align:middle;cursor:pointer;}
