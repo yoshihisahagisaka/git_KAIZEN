@@ -10,7 +10,8 @@ type Claim={id:string;notification_id:string;subscription_id:string};
 // A notification from before enrollment or older than 24h is not a new push.
 const eligible=`from factact.service_request_notifications n
  join factact.request_push_subscriptions s on s.tenant_id=n.tenant_id and s.actor_operator_id=n.recipient_operator_id
- join lateral factact_private.read_session(s.session_token_hash) ses on ses.tenant_id=s.tenant_id and ses.operator_id=s.actor_operator_id
+ join lateral (select tenant_id,operator_id from factact_private.read_session(s.session_token_hash) where s.portal_device_id is null
+  union all select tenant_id,operator_id from factact_private.read_portal_push_device(s.portal_device_id) where s.portal_device_id is not null) ses on ses.tenant_id=s.tenant_id and ses.operator_id=s.actor_operator_id
  join factact.service_requests r on r.tenant_id=n.tenant_id and r.id=n.request_id
  join factact.service_request_channels ch on ch.tenant_id=r.tenant_id and ch.service_id=r.service_id and ch.contract_profile_id=r.contract_profile_id
   and ch.provider_party_id=r.provider_party_id and ch.partner_party_id=r.partner_party_id
@@ -24,10 +25,11 @@ const eligible=`from factact.service_request_notifications n
  join factact.organizations pp on pp.tenant_id=r.tenant_id and pp.id=r.partner_party_id and pp.status='ACTIVE'
  where s.revoked_at is null and n.acknowledged_at is null and n.created_at>=s.created_at
  and n.created_at>=clock_timestamp()-interval '24 hours'
- and ch.enabled and p.enabled and p.can_read
+ and ch.enabled and p.enabled and p.can_read and (s.portal_device_id is null or p.party_role='PARTNER')
  and ((p.party_role='PROVIDER')=((r.direction='PARTNER_TO_PROVIDER')=(n.revision=0)))
  and not exists(select 1 from factact.request_push_subscriptions other
-  join lateral factact_private.read_session(other.session_token_hash) other_session on other_session.tenant_id=other.tenant_id and other_session.operator_id=other.actor_operator_id
+  join lateral (select tenant_id,operator_id from factact_private.read_session(other.session_token_hash) where other.portal_device_id is null
+  union all select tenant_id,operator_id from factact_private.read_portal_push_device(other.portal_device_id) where other.portal_device_id is not null) other_session on other_session.tenant_id=other.tenant_id and other_session.operator_id=other.actor_operator_id
   where other.endpoint=s.endpoint and other.id<>s.id and other.revoked_at is null)`;
 const fields='n.id as notification_id,s.id as subscription_id,r.id as request_id,s.endpoint,s.p256dh,s.auth_secret ';
 export class PgRequestPushDelivery{
@@ -61,7 +63,8 @@ export class PgRequestPushDelivery{
    await db.query(`update factact.request_push_subscriptions s
     set revoked_at=greatest(clock_timestamp(),s.created_at)
     where s.tenant_id=$1 and s.revoked_at is null
-    and not exists(select 1 from factact_private.read_session(s.session_token_hash) ses
+    and not exists(select 1 from (select tenant_id,operator_id from factact_private.read_session(s.session_token_hash) where s.portal_device_id is null
+  union all select tenant_id,operator_id from factact_private.read_portal_push_device(s.portal_device_id) where s.portal_device_id is not null) ses
      where ses.tenant_id=s.tenant_id and ses.operator_id=s.actor_operator_id)`,[tenantId]);
   });
   let processed=0;

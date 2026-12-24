@@ -3,7 +3,7 @@ import {KnowledgeNavigation,KnowledgeReference} from './knowledge-navigation.js'
 import {SupportReportExport} from './support-report-export.js';
 import {RelatedInquiries} from './related-inquiries.js';
 import {WorkPublicReceipts} from './work-public-receipts.js';
-import {useCallback,useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState,type ReactNode} from 'react';
 import {ProcedurePageReference} from './procedure-page-reference.js';
 import {ScopedReceptionWorkspace} from './scoped-support-intake.js';
 import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-reception.js';
@@ -12,6 +12,9 @@ import {ContactManagement} from './contact-management.js';
 import {ScopedContactPoints} from './scoped-contact-points.js';
 import {InitialImportEntry} from './initial-import-ui.js';
 import {ScopedRegistryReviewUI} from './scoped-registry-review-ui.js';
+import {OperationalSetupUI} from './operational-setup-ui.js';
+import {OperatorPolicyAdminUI} from './operator-policy-admin-ui.js';
+import {PortalAdminUI} from './portal-admin-ui.js';
 import type {
   ScopedOwnerCandidates,ScopedRegistryPeoplePage,
   ScopedSupportHistoryEntry,ScopedSupportWorkHistory,ScopedSupportWorkPage,
@@ -192,13 +195,29 @@ function HistoryEntry({entry,onCorrect}:{entry:ScopedSupportHistoryEntry;onCorre
   </li>;
 }
 
+type WorkspaceView='work'|'reception'|'customers'|'report'|'review'|'admin';
+function WorkReference({compact,title,children}:{compact:boolean;title:string;children:ReactNode}){
+  // Fold without unmounting: retain reference/edit state and request IDs.
+  return compact?<details className="scoped-work-reference"><summary>{title}</summary>{children}</details>:<>{children}</>;
+}
+
 /** Reads and writes exclusively through the scoped SUPPORT endpoints, with
  * server-derived grants on each request; never calls broad internal APIs. */
-export function ScopedSupportUI({csrf,initialCti=null}:{
+export function ScopedSupportUI({csrf,initialCti=null,internalWorkspace=false,portalAdmin=false}:{
  csrf:string;
  initialCti?:CtiReceptionHint|null;
+ internalWorkspace?:boolean;
+ portalAdmin?:boolean;
 }) {
   const [knowledgeRevision,setKnowledgeRevision]=useState(0);
+  const [view,setView]=useState<WorkspaceView>(initialCti?'reception':'work');
+  const [setupAvailable,setSetupAvailable]=useState(false);
+  const [policyAvailable,setPolicyAvailable]=useState(false);
+  const [portalAvailable,setPortalAvailable]=useState(false);
+  const adminAvailable=setupAvailable||policyAvailable||(portalAdmin&&portalAvailable);
+  useEffect(()=>{if(view==='admin'&&!adminAvailable)setView('work');},[view,adminAvailable]);
+  const show=(target:WorkspaceView)=>!internalWorkspace||view===target;
+  const detailHeading=useRef<HTMLHeadingElement>(null);
   const [items,setItems]=useState<ScopedSupportWorkSummary[]>([]);
   const [serviceId,setServiceId]=useState('');
   const [listServiceId,setListServiceId]=useState<string|null>(null);
@@ -282,12 +301,16 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
   function selectWork(id:string|null) {
     if(receptionWork&&id!==receptionWork){setReceptionWork(null);setReceptionReturn(n=>n+1);}
     selectedRequestId.current=id;setSelectedId(id);
+    if(id)setView('work');
     setResponseText('');setDisposition('INVESTIGATING');setFollowUpLocal('');
     setCorrectionTarget(null);setCorrectionText('');setCorrectionReason('');
     responseRequestId.current=null;correctionRequestId.current=null;
     setWriteError('');setWriteNotice('');
     setLifecycleMode(null);setLifecycleReason('');setResponsibilityEnded(false);setReopenAt('');lifecycleRetry.current=null;setOwners(null);setNewOwner('');setOwnerLoading(false);
   }
+  useEffect(()=>{
+    if(internalWorkspace&&view==='work'&&selectedId)detailHeading.current?.focus();
+  },[internalWorkspace,view,selectedId]);
   const changeService=useCallback((id:string)=>{
     setServiceId(id);setItems([]);setNextCursor(null);setListServiceId(null);
   },[]);
@@ -436,31 +459,57 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
     } finally {if(selectedRequestId.current===workId)setDetailBusy(false);}
   }
 
-  return <div className="scoped-support-layout">
-    <nav aria-label="許可された対応" className="scoped-support-navigation"><strong>SUPPORT</strong><p>許可された対応のみ表示しています。</p><KnowledgeNavigation csrf={csrf} revision={knowledgeRevision} disabled={writeBusy}/></nav>
+  const navButton=(target:WorkspaceView,label:string,disabled=false)=><button type="button"
+    className={view===target?'workspace-nav-button active':'workspace-nav-button'}
+    aria-current={view===target?'page':undefined} disabled={disabled||writeBusy}
+    onClick={()=>setView(target)}>{label}</button>;
+  return <div className={'scoped-support-layout'+(internalWorkspace?' scoped-workspace':'')}>
+    <nav aria-label="許可された対応" className="scoped-support-navigation">
+      {internalWorkspace?<><div className="workspace-nav-group">
+        {navButton('work','対応一覧')}
+        {navButton('reception','受付・保留')}
+        {navButton('customers','顧客情報',contextLocked)}
+        {navButton('report','実績出力',contextLocked||!serviceId)}
+        <KnowledgeNavigation csrf={csrf} revision={knowledgeRevision} disabled={writeBusy}/>
+      </div><div className="workspace-nav-group workspace-nav-management">
+        {navButton('review','顧客情報の変更申請')}
+        {adminAvailable&&navButton('admin','管理メニュー',contextLocked)}
+      </div></>:<><strong>SUPPORT</strong><p>許可された対応のみ表示しています。</p><KnowledgeNavigation csrf={csrf} revision={knowledgeRevision} disabled={writeBusy}/></>}
+    </nav>
     <div className="page-content scoped-support-content">
-      <div className="scoped-support-heading"><div><h1>問い合わせ・対応状況</h1><p>許可された案件の確認と対応記録ができます。</p></div>
-        <button className="secondary" disabled={busy||writeBusy} onClick={()=>{if(!responseText.trim()&&!lifecycleMode||window.confirm('未保存の入力を破棄しますか？')){selectWork(null);setRevision(r=>r+1);}}}>一覧を更新</button></div>
+      <div className="scoped-support-heading"><div><h1>問い合わせ・対応状況</h1>{!internalWorkspace&&<p>許可された案件の確認と対応記録ができます。</p>}</div>
+        {show('work')&&<button className="secondary" disabled={busy||writeBusy} onClick={()=>{if((!responseText.trim()&&!followUpLocal&&!correctionTarget&&!lifecycleMode)||window.confirm('未保存の入力を破棄しますか？')){selectWork(null);setRevision(r=>r+1);}}}>一覧を更新</button>}</div>
       <ScopedReceptionWorkspace csrf={csrf} initialCti={initialCti} onBeneficiaryConfirmed={refreshWork}
-       onServiceChange={changeService} contextLocked={contextLocked}
+       onServiceChange={changeService} contextLocked={contextLocked} receptionVisible={show('reception')}
        activeWork={receptionWork} returnRevision={receptionReturn} onSelectWork={id=>{
         if(writeBusy||writeInFlight.current)return false;
         if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return false;
         selectWork(id);setReceptionWork(id);return true;
        }}/>
-      {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
-      {serviceId&&<SupportReportExport key={'support-report:'+serviceId} csrf={csrf} serviceId={serviceId} disabled={contextLocked}/>}
-      <ContactManagement csrf={csrf} disabled={contextLocked}/>
-      <ScopedRegistryReviewUI csrf={csrf}/>
-      {error&&<p role="alert">{error}</p>}
-      <div className="scoped-support-panels">
+      <div className="workspace-utility" hidden={!show('customers')}>
+        {internalWorkspace&&<h2>顧客情報</h2>}
+        {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
+        <ContactManagement csrf={csrf} disabled={contextLocked}/>
+      </div>
+      <div className="workspace-utility" hidden={!show('report')}>
+        {serviceId&&<SupportReportExport key={'support-report:'+serviceId} csrf={csrf} serviceId={serviceId} disabled={contextLocked}/>}
+      </div>
+      <div className="workspace-utility" hidden={!show('review')}><ScopedRegistryReviewUI csrf={csrf}/></div>
+      {internalWorkspace&&<section className="workspace-utility workspace-administration" hidden={!show('admin')} aria-label="管理メニュー">
+        <h2>管理メニュー</h2>
+        <OperationalSetupUI csrf={csrf} onAvailabilityChange={setSetupAvailable}/>
+        <OperatorPolicyAdminUI csrf={csrf} onAvailabilityChange={setPolicyAvailable}/>
+        {portalAdmin&&<PortalAdminUI csrf={csrf} onAvailabilityChange={setPortalAvailable}/>}
+      </section>}
+      {show('work')&&error&&<p role="alert">{error}</p>}
+      <div className="scoped-support-panels" hidden={!show('work')}>
         <section aria-label="許可された対応一覧">
           <h2>対応一覧</h2>
           {busy&&items.length===0?<p role="status">確認しています…</p>
             : !error&&items.length===0?<p>現在、閲覧できる対応はありません。</p>:null}
           <ul className="scoped-work-list">{(listServiceId===serviceId?items:[]).map(work=><li key={work.workId}>
             <button type="button" className={work.workId===selectedId?'scoped-work-button active':'scoped-work-button'}
-              aria-current={work.workId===selectedId?'true':undefined} disabled={writeBusy} onClick={()=>{if(work.workId===selectedId)return;if((responseText.trim()||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return;selectWork(work.workId);}}>
+              aria-current={work.workId===selectedId?'true':undefined} disabled={writeBusy} onClick={()=>{if(work.workId===selectedId)return;if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return;selectWork(work.workId);}}>
               <strong>{work.title}</strong><span>{statusLabels[work.status]}</span><small>更新: {date(work.updatedAt)}</small>
             </button>
           </li>)}</ul>
@@ -468,18 +517,20 @@ export function ScopedSupportUI({csrf,initialCti=null}:{
         </section>
         <section aria-label="選択した対応の詳細">
           {!selectedId?<><h2>対応の詳細</h2><p>一覧から確認したい対応を選んでください。</p></>:
-            <><div className="scoped-support-heading"><h2>対応の詳細</h2><button className="secondary" disabled={writeBusy} onClick={()=>{if((!responseText.trim()&&!followUpLocal&&!correctionTarget&&!lifecycleMode)||window.confirm('未保存の入力を破棄しますか？'))selectWork(null);}}>{receptionWork?'問い合わせ履歴に戻る':'閉じる'}</button></div>
+            <><div className="scoped-support-heading"><h2 ref={detailHeading} tabIndex={-1}>対応の詳細</h2><button className="secondary" disabled={writeBusy} onClick={()=>{if((!responseText.trim()&&!followUpLocal&&!correctionTarget&&!lifecycleMode)||window.confirm('未保存の入力を破棄しますか？')){if(receptionWork)setView('reception');selectWork(null);}}}>{receptionWork?'問い合わせ履歴に戻る':'閉じる'}</button></div>
               {detailError&&<p role="alert">{detailError}</p>}
               {detailBusy&&!detail?<p role="status">詳細を確認しています…</p>:null}
               {detail&&history&&<>
                 <h3>{detail.title}</h3><WorkSummary work={detail}/>
-                <WorkPublicReceipts key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy} refresh={revision}/>
-                <RelatedInquiries key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy}
-                 onOpen={id=>{if(writeInFlight.current)return;if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return;selectWork(id);}}/>
-                 <ProcedurePageReference workId={detail.workId}/>
-                <KnowledgeReference key={'knowledge-ref:'+detail.workId} csrf={csrf} serviceId={detail.serviceId} workId={detail.workId} disabled={writeBusy||detailBusy}/>
-                {detail.registryOrganizationId&&<ScopedRegistryContext csrf={csrf}
-                  key={`${detail.workId}:${detail.registryOrganizationId}`} work={detail}/>}
+                <div className="scoped-reference-bar" key={detail.workId}>
+                  {detail.registryOrganizationId&&<WorkReference compact={internalWorkspace} title="顧客情報・連絡先"><ScopedRegistryContext csrf={csrf}
+                   key={`${detail.workId}:${detail.registryOrganizationId}`} work={detail}/></WorkReference>}
+                  <WorkReference compact={internalWorkspace} title="Web受付原文を確認"><WorkPublicReceipts key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy} refresh={revision}/></WorkReference>
+                  <WorkReference compact={internalWorkspace} title="関連問い合わせを確認"><RelatedInquiries key={detail.workId} csrf={csrf} workId={detail.workId} disabled={writeBusy||detailBusy}
+                   onOpen={id=>{if(writeInFlight.current)return;if((responseText.trim()||followUpLocal||correctionTarget||lifecycleMode)&&!window.confirm('未保存の入力を破棄しますか？'))return;selectWork(id);}}/></WorkReference>
+                  <ProcedurePageReference workId={detail.workId}/>
+                  <KnowledgeReference key={'knowledge-ref:'+detail.workId} csrf={csrf} serviceId={detail.serviceId} workId={detail.workId} disabled={writeBusy||detailBusy}/>
+                </div>
                 {writeNotice&&<p role="status" className="scoped-write-notice">{writeNotice}</p>}
                 {writeError&&<div role="alert" className="scoped-write-error"><p>{writeError}</p>
                   <button type="button" className="secondary" disabled={detailBusy||writeBusy} onClick={refreshWork}>最新情報を確認</button></div>}

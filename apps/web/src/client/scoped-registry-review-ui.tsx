@@ -85,9 +85,9 @@ export function ScopedRegistryReviewUI({csrf}:{csrf:string}){
   finally{setLoadMoreBusy(false);}
  }
 
- return <section aria-label="Registry確認待ち" className="registry-review">
+ return <section aria-label="顧客情報の変更申請" className="registry-review">
   <div className="registry-review-heading">
-   <h2>Registry確認待ち</h2>
+   <h2>顧客情報の変更申請</h2>
    <button type="button" className="secondary" aria-expanded={open}
     onClick={()=>{setOpen(!open);setNotice('');setError('');setActionError('');
      setReturningId(null);setReturnReason('');}}> {open?'閉じる':'確認する'} </button>

@@ -5,6 +5,7 @@ import type { IdentityStore } from '../../../../../packages/application/src/oper
 import { authenticateSession, resolveActiveOperator } from '../../../../../packages/application/src/operator-session.js';
 import type { IdentityProvider } from './oidc.js';
 import { generateCodeVerifier, generateOpaqueValue, tokenHash } from './pkce.js';
+import { classifyOidcCallbackError } from './oidc.js';
 
 function requestReturn(value:unknown):string{
  return typeof value==='string'&&(/^\/portal\/[a-z0-9-]{1,48}$/.test(value)||/^\/requests\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))?value:'/';
@@ -45,10 +46,15 @@ export function createAuthRouter(config: Config, store: IdentityStore, provider:
       const callback = new URL(config.redirectUri);
       callback.search = new URL(req.originalUrl, config.origin).search;
       identity = await provider.verifyCallback(callback, login);
-    } catch {
+    } catch (error) {
+      console.warn(JSON.stringify({marker:'OIDC_CALLBACK_FAILED',
+        stage:'VERIFY_CALLBACK',classification:classifyOidcCallbackError(error),correlationId:req.id}));
       res.status(401).send('ログインを確認できませんでした。'); return;
     }
-    const operator = await resolveActiveOperator(store, identity);
+    let operator = await resolveActiveOperator(store, identity);
+    // Only an explicitly approved, unexpired invitation may bind a new subject.
+    if(!operator && identity.verifiedInternalEmail && store.claimInternalInvitation &&
+      await store.claimInternalInvitation(identity)) operator=await resolveActiveOperator(store,identity);
     if (!operator) { res.status(403).send('利用可能なオペレーター登録がありません。'); return; }
     const previous: unknown = req.cookies?.[sessionCookie];
     if (typeof previous === 'string') await store.revokeSession(tokenHash(previous));

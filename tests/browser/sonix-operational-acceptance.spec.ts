@@ -215,6 +215,7 @@ test('D1 synthetic SONIX operational acceptance: reception, approved procedure, 
  }
  expect((await db.admin.query('select count(*)::int n from factact.work')).rows).toEqual([{n:1}]);
  await page.goto(origin);
+ await page.getByRole('button',{name:'実績出力',exact:true}).click();
  const exportPanel=page.getByRole('region',{name:'問い合わせ対応実績のExcel出力'});
  await exportPanel.getByRole('button',{name:'出力条件を指定'}).click();
  await exportPanel.getByLabel('受付日（開始）').fill('2026-11-09');

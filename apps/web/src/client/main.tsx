@@ -11,6 +11,9 @@ import { OperatorPolicyAdminUI } from './operator-policy-admin-ui.js';
 import {ProcedurePageAdmin} from './procedure-page-admin.js';
 import {RequestEntryPoint} from './service-request-ui.js';
 import { api } from './api.js';
+import {PortalLogin} from './portal-login.js';
+import {OperationalSetupUI} from './operational-setup-ui.js';
+import {PortalAdminUI} from './portal-admin-ui.js';
 import {clearRequestBadge} from './request-badge.js';
 import {forgetLocalPush} from './request-push-device.js';
 
@@ -48,19 +51,46 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
   const [brand,setBrand]=useState('FACTACT');
   useEffect(()=>{if(!portalPath)return;let active=true;fetch('/request-brand').then(r=>{if(!r.ok)throw Error();return r.json();}).then(b=>{if(active&&typeof b.name==='string'){setBrand(b.name);document.title=b.name;}}).catch(()=>{});return()=>{active=false;};},[portalPath]);
   const [session, setSession] = useState<BrowserSession | null>(null);
+  const [external,setExternal]=useState(false);
+  const [portalAdmin,setPortalAdmin]=useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  useEffect(() => {
-    fetch('/api/session').then(async response => {
-      if (response.status === 401){
-       await clearRequestBadge();
-       return;
+  useEffect(()=>{
+    let alive=true,busy=false,mode=false;
+    const load=async(initial:boolean)=>{
+     if(busy||!alive)return;
+     busy=true;
+     try{
+      if(initial){
+       const m=await fetch('/portal-mode',{cache:'no-store'});if(!m.ok)throw Error();
+       const v=await m.json();if(typeof v.external!=='boolean')throw Error();
+       mode=v.external;setExternal(mode);setPortalAdmin(v.admin===true);
       }
-      if (!response.ok) throw new Error();
-      const body = await response.json();
-      setSession(body.data);
-    }).catch(() => setError('接続を確認できませんでした。再読み込みしてください。')).finally(() => setLoading(false));
-  }, []);
+      let response=await fetch('/api/session',{cache:'no-store'});
+      if(mode&&response.status===401){
+       const resume=async()=>{
+        // Recheck cookie after waiting for another same-origin tab.
+        const first=await fetch('/api/session',{cache:'no-store'});
+        if(first.ok)return first;
+        const restored=await fetch('/auth/portal/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+        if(restored.ok)return fetch('/api/session',{cache:'no-store'});
+        if(restored.status!==401)throw Error();
+        return fetch('/api/session',{cache:'no-store'});
+       };
+       response=await (navigator.locks?navigator.locks.request('factact-portal-resume',resume):resume());
+      }
+      if(!alive)return;
+      if(response.status===401){await clearRequestBadge();setSession(null);return;}
+      if(!response.ok)throw Error();
+      const body=await response.json();if(alive)setSession(body.data);
+     }catch{if(alive){setSession(null);setError('接続を確認できませんでした。再読み込みしてください。');}}
+     finally{busy=false;if(alive)setLoading(false);}
+    };
+    const unauthorized=()=>{if(mode&&!busy){setSession(null);setLoading(true);void load(false);}};
+    window.addEventListener('factact-session-expired',unauthorized);
+    void load(true);
+    return ()=>{alive=false;window.removeEventListener('factact-session-expired',unauthorized);};
+  },[]);
   async function logout() {
     if (!session) return;
     try {
@@ -90,15 +120,18 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
       setError('所属先を切り替えられませんでした。再読み込みしてログイン状態を確認してください。');
     } finally {setLoading(false);}
   }
-  return <main>
+  const internalScoped=!!session&&!external&&!portalPath&&session.operator.requestPortalOnly!==true&&session.operator.readAuthorityMode==='SCOPED';
+  return <main className={session&&!external&&!portalPath&&session.operator.requestPortalOnly!==true?(internalScoped?'internal-shell internal-scoped-shell':'internal-shell'):undefined}>
     <header><strong>{brand}</strong><span>From Fact to Action.</span></header>
     {loading ? <p role="status">確認しています…</p> : error ? <p role="alert">{error}</p> : session ? <>
       <div className="account"><p>{session.operator.displayName} / {session.operator.tenantName}</p>
-      <SessionContextPicker key={`${session.operator.tenantId}:${session.operator.id}`} session={session} onSwitch={switchContext}/>
+      {!external&&<SessionContextPicker key={`${session.operator.tenantId}:${session.operator.id}`} session={session} onSwitch={switchContext}/>}
       <button className="secondary" onClick={() => void logout()}>ログアウト</button></div>
-      <RequestEntryPoint key={`requests:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} portalOnly={portalPath||session.operator.requestPortalOnly===true} initialId={/^\/requests\/([0-9a-f-]{36})$/i.exec(window.location.pathname)?.[1]??null}>
-      <OperatorPolicyAdminUI key={`policy:${session.operator.tenantId}:${session.operator.id}`}
-        csrf={session.csrfToken}/>
+      <RequestEntryPoint key={`requests:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} portalOnly={external||portalPath||session.operator.requestPortalOnly===true} initialId={/^\/requests\/([0-9a-f-]{36})$/i.exec(window.location.pathname)?.[1]??null}>
+      {!internalScoped&&!external&&session.operator.readAuthorityMode==='SCOPED'&&session.operator.requestPortalOnly!==true&&<OperationalSetupUI key={`setup:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}/>}
+      {!internalScoped&&<OperatorPolicyAdminUI key={`policy:${session.operator.tenantId}:${session.operator.id}`}
+        csrf={session.csrfToken}/>}
+      {!internalScoped&&!external&&portalAdmin&&<PortalAdminUI csrf={session.csrfToken}/>}
       {session.operator.readAuthorityMode==='INTERNAL_V1' && session.operator.roles.includes('ADMIN')&&
        <ProcedurePageAdmin key={`procedure:${session.operator.tenantId}:${session.operator.id}`}
         csrf={session.csrfToken}/>}
@@ -106,10 +139,10 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
         ? <JoinUI key={`${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} operator={session.operator}/>
         : session.operator.readAuthorityMode==='SCOPED'
           ? <ScopedSupportUI key={`${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}
-            initialCti={cti}/>
+            initialCti={cti} internalWorkspace={internalScoped} portalAdmin={portalAdmin}/>
           : <p role="alert">このアカウントで利用できる画面を確認できませんでした。管理者にお問い合わせください。</p>}
       </RequestEntryPoint>
-    </> : <div className="login"><h1>FACTACTへようこそ</h1><p>登録済みのGoogleアカウントでログインしてください。</p><a className="button" href={portalPath||/^\/requests\/[0-9a-f-]{36}$/i.test(window.location.pathname)?"/auth/login?returnTo="+encodeURIComponent(window.location.pathname):"/auth/login"}>Googleでログイン</a></div>}
+    </> : external ? <PortalLogin onAuthenticated={()=>window.location.reload()}/> : <div className="login"><h1>FACTACTへようこそ</h1><p>登録済みのGoogleアカウントでログインしてください。</p><a className="button" href={portalPath||/^\/requests\/[0-9a-f-]{36}$/i.test(window.location.pathname)?"/auth/login?returnTo="+encodeURIComponent(window.location.pathname):"/auth/login"}>Googleでログイン</a></div>}
   </main>;
 }
 const publicSlug=/^\/inquiry\/([a-z0-9-]{1,48})$/.exec(window.location.pathname)?.[1];
