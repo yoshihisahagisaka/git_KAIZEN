@@ -1,5 +1,6 @@
 import {useEffect,useState,type FormEvent} from 'react';
 import {api,ApiError} from './api.js';
+import {ContextDialog} from './support-context.js';
 import type {SetupOverview} from '../server/persistence/operational-setup.js';
 
 const base='/api/admin/operational-setup';
@@ -15,14 +16,14 @@ function contractLabel(c:SetupOverview['contracts'][number]){return '契約 v'+c
 function organizationOptions(data:SetupOverview){return data.organizations.map(o=><option key={o.id} value={o.id}>{o.name}</option>);}
 function actorOptions(data:SetupOverview){return data.actors.filter(a=>a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.name}（{a.email}）{a.id===data.approverId?' / 自分':''}</option>);}
 export function OperationalSetupUI({csrf}:{csrf:string}){
- const [data,setData]=useState<SetupOverview|null>(null),[service,setService]=useState(''),[contract,setContract]=useState('');
+ const [data,setData]=useState<SetupOverview|null>(null),[service,setService]=useState('');
  const [loadedService,setLoadedService]=useState(''),[query,setQuery]=useState(''),[search,setSearch]=useState(''),[scope,setScope]=useState(''),[busy,setBusy]=useState(false);
  const [notice,setNotice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
  useEffect(()=>{
   let live=true;
   const params=new URLSearchParams({organizationQuery:search});if(service)params.set('serviceId',service);
   void api<SetupOverview>(base+'?'+params).then(result=>{
-   if(live){setData(result);setLoadedService(service);const active=result.contracts.filter(x=>x.effective);setContract(c=>active.some(x=>x.id===c)?c:active.length===1?active[0]!.id:'');}
+   if(live){setData(result);setLoadedService(service);}
   }).catch(e=>{if(live){setData(null);if(!(e instanceof ApiError&&e.status===403))setError('運用設定を取得できませんでした。');}});
   return ()=>{live=false;};
  },[csrf,service,search,revision]);
@@ -38,7 +39,9 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
  const effective=data.contracts.filter(c=>c.effective);
  const actorName=(actor:string)=>data.actors.find(a=>a.id===actor)?.name??'外部または登録停止済みの担当者';
  const selectedService=data.services.find(s=>s.id===service);
- const selectedContract=effective.find(c=>c.id===contract);
+ // Existing RPCs still bind the exact effective contract. Ambiguity fails closed.
+ const selectedContract=loadedService===service&&effective.length===1?effective[0]:undefined;
+ const contract=selectedContract?.id??'';
  async function issueSelected(f:FormData){
   const actor=data?.actors.find(a=>a.id===value(f,'actorId')&&a.status==='ACTIVE');
   const recipient=data?.recipients.find(r=>r.id===value(f,'recipientId'));
@@ -81,14 +84,14 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
   {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
   <form onSubmit={submit(()=>setSearch(query))}><label>企業検索（最大200件）<input value={query} onChange={e=>setQuery(e.target.value)}/></label><button className="secondary">検索</button></form>
   <fieldset disabled={busy||loadedService!==service}>
-   <label>管理対象サービス<select aria-label="管理対象サービス" value={service} onChange={e=>{setService(e.target.value);setContract('');setScope('');}}><option value="">選択してください</option>{data.services.map(s=><option key={s.id} value={s.id}>{s.name}（{s.status==='ACTIVE'?'有効':'停止'}）</option>)}</select></label>
+   <label>管理対象サービス<select aria-label="管理対象サービス" value={service} onChange={e=>{setService(e.target.value);setScope('');}}><option value="">選択してください</option>{data.services.map(s=><option key={s.id} value={s.id}>{s.name}（{s.status==='ACTIVE'?'有効':'停止'}）</option>)}</select></label>
    <details><summary>サービス・契約登録</summary>
     <p>既存の契約企業を選択するか、新規契約企業名を入力してください。新規企業はサービスと同時に登録されます。</p>
     <form className="request-portal" onSubmit={submit(f=>{
      const org=value(f,'organizationId'),newOrg=value(f,'newOrganization');
      if((!org&&!newOrg)||(org&&newOrg)){setError('既存契約企業または新規契約企業のどちらか一方をご指定ください。');return;}
      const serviceId=id();
-     void send(base+'/service',{serviceId,contractId:id(),organizationId:org||id(),newOrganization:newOrg||null,name:value(f,'name'),pcBasis:helpdeskBasis,reason:'新規サービス・ヘルプデスク初期契約の登録'},'新規サービス・ヘルプデスク初期契約（会社PCの調達・割当は対象外、自己レビュー不可）の登録',()=>{setService(serviceId);setContract('');setScope('');});
+     void send(base+'/service',{serviceId,contractId:id(),organizationId:org||id(),newOrganization:newOrg||null,name:value(f,'name'),pcBasis:helpdeskBasis,reason:'新規サービス・ヘルプデスク初期契約の登録'},'新規サービス・ヘルプデスク初期契約（会社PCの調達・割当は対象外、自己レビュー不可）の登録',()=>{setService(serviceId);setScope('');});
     })}>
      <label>サービス名<input name="name" required maxLength={200}/></label>
      <label>既存契約企業<select name="organizationId"><option value="">選択してください</option>{organizationOptions(data)}</select></label>
@@ -117,14 +120,13 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
    </details>
    <details><summary>サービス対象・業務権限割当て</summary>
     {!service?<p>上の管理対象サービスを選択してください。</p>:<>
-     <label>適用する契約<select value={contract} onChange={e=>{setContract(e.target.value);setScope('');}}><option value="">選択してください</option>{effective.map(c=><option key={c.id} value={c.id}>{contractLabel(c)}</option>)}</select></label>
-     <p>{effective.length===0?'現在有効な契約がありません。サービス・契約登録を確認してください。':effective.length===1?'このサービスの現在有効な契約を自動選択しています。':'業務権限を適用する契約を選択してください。'} 契約 v は契約内容の版番号です。</p>
+     {!contract&&<p role="status">現在有効な契約が一意に確定できません。サービス・契約登録を確認してください。</p>}
      <h3>支援対象企業の追加</h3>
      <form className="request-portal" onSubmit={submit(f=>void send(base+'/recipient',{serviceId:service,organizationId:value(f,'organizationId'),recipientId:id(),reason:'管理画面から支援対象企業追加'},'既存企業を支援対象に追加'))}>
       <label>登録済みの支援対象企業<select name="organizationId" required><option value="">選択してください</option>{organizationOptions(data)}</select></label>
       <button>対象に追加</button>
      </form>
-     <p>未登録の会員企業は、既存の企業取込・確認機能で登録してください。</p>
+     <p>既に確認済みの企業のみ追加してください。新規会員企業の登録は、対応サービスを選択した業務画面の「会員企業登録・CSV取込」から行います。</p>
      <h3>担当者の業務権限割当て</h3>
      <p>担当者・対象範囲を選び、必要な業務と操作にチェックを入れて一度に発行できます。</p>
      <form key={service+':'+contract+':'+revision} className="request-portal" onSubmit={submit(f=>void issueSelected(f))}>
@@ -139,13 +141,19 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
       <label>終了日時（空欄は期限なし）<input name="until" type="datetime-local"/></label>
       <p>自己レビュー・自己承認を許可する設定ではありません。</p><button disabled={!contract||!scope}>業務権限を発行</button>
      </form>
-     {data.grants.map(g=><div key={g.id}><strong>{actorName(g.actorId)}</strong> / {labels[g.object]} / {labels[g.scope]}{g.recipientId?' / '+(data.recipients.find(r=>r.id===g.recipientId)?.name??'既存対象'):''} / {g.operations.map(o=>labels[o]).join('・')} / {g.status} / {g.effectiveUntil?new Date(g.effectiveUntil).toLocaleString('ja-JP'):'期限なし'}
-      {g.status==='ACTIVE'&&<form onSubmit={submit(()=>void send('/api/admin/scoped-grants/'+g.id+'/revoke',{requestId:id(),reason:'管理画面から業務権限取消'},actorName(g.actorId)+'の'+labels[g.object]+'（'+g.operations.map(o=>labels[o]).join('・')+'）権限取消'))}><button className="secondary">取消</button></form>}</div>)}
+     <ContextDialog title="業務権限一覧">
+      <p>{selectedService?.name}</p>
+      {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
+      <fieldset disabled={busy||loadedService!==service}>
+       <GrantTable grants={data.grants.filter(g=>g.status==='ACTIVE')} data={data} actorName={actorName} onRevoke={g=>void send('/api/admin/scoped-grants/'+g.id+'/revoke',{requestId:id(),reason:'管理画面から業務権限取消'},actorName(g.actorId)+'の'+labels[g.object]+'（'+g.operations.map(o=>labels[o]).join('・')+'）権限取消')}/>
+       <details><summary>取消済みなどの履歴</summary><GrantTable grants={data.grants.filter(g=>g.status!=='ACTIVE')} data={data} actorName={actorName}/></details>
+      </fieldset>
+     </ContextDialog>
     </>}
    </details>
    <details><summary>顧客からの対応依頼（受付・返信担当者）</summary>
     <p>顧客がポータルから送る対応依頼を受け付ける提供企業（通常はatLIB）と、担当者の参照・作成・返信権限を設定します。社内の業務権限とは別の設定で、ポータルの公開を切り替えるものではありません。</p>
-    {!service||!contract?<p>先に上の管理対象サービスと「サービス対象・業務権限割当て」の適用する契約を選択してください。</p>:<>
+    {!service||!contract?<p>管理対象サービスを選択してください。有効な契約が一意でない場合は設定できません。</p>:<>
      <form className="request-portal" onSubmit={submit(f=>{
       const providerId=activeChannel?.providerId??value(f,'providerId');
       void send(base+'/provider',{serviceId:service,contractId:contract,providerId,actorId:value(f,'actorId'),enabled:value(f,'enabled')==='yes',read:f.has('read'),create:f.has('create'),respond:f.has('respond'),reason:'管理画面から顧客対応依頼の受付・返信担当者設定'},'対応依頼の受付・返信担当者設定');
@@ -164,4 +172,16 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
   <button className="secondary" onClick={()=>setRevision(n=>n+1)} disabled={busy}>管理一覧を更新</button>
   <button className="secondary" onClick={()=>window.location.reload()} disabled={busy}>業務画面を更新</button>
  </details>;
+}
+
+function GrantTable({grants,data,actorName,onRevoke}:{grants:SetupOverview['grants'];data:SetupOverview;actorName:(id:string)=>string;onRevoke?:(grant:SetupOverview['grants'][number])=>void}){
+ if(!grants.length)return <p>該当する業務権限はありません。</p>;
+ return <div className="setup-grant-matrix"><table><thead><tr><th>担当者</th><th>対象範囲</th><th>業務・権限</th><th>状態・期限</th>{onRevoke&&<th>操作</th>}</tr></thead><tbody>{grants.map(g=>{
+  const now=Date.now();
+  const status=g.status==='REVOKED'?'取消済み':g.status==='ACTIVE'?(g.effectiveUntil&&Date.parse(g.effectiveUntil)<=now?'期限切れ':Date.parse(g.effectiveFrom)>now?'開始予定':'有効'):g.status;
+  const contract=data.contracts.find(c=>c.id===g.contractId);
+  return <tr key={g.id}><td>{actorName(g.actorId)}</td><td>{labels[g.scope]}{g.recipientId?' / '+(data.recipients.find(r=>r.id===g.recipientId)?.name??'既存対象'):''}</td>
+   <td>{labels[g.object]}<br/>{g.operations.map(o=>labels[o]).join('・')}</td><td>{status}<br/>{g.effectiveUntil?new Date(g.effectiveUntil).toLocaleString('ja-JP'):'期限なし'}{status==='開始予定'&&<><br/>{new Date(g.effectiveFrom).toLocaleString('ja-JP')} 開始</>}{contract&&!contract.effective&&<><br/>現行契約外</>}</td>
+   {onRevoke&&<td><button type="button" className="secondary" aria-label={actorName(g.actorId)+'の'+labels[g.object]+'権限を取消'} onClick={()=>onRevoke(g)}>取消</button></td>}</tr>;
+ })}</tbody></table></div>;
 }

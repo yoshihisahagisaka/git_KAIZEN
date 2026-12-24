@@ -13,10 +13,10 @@ interface Service {id:string;name:string;canReceive:boolean}
 interface ServicePage {items:Service[];nextCursor:string|null}
 interface Receipt {eventId:string;workId:string|null}
 type Decision='REQUIRED'|'NOT_APPLICABLE'|'DEFERRED';
-interface PendingReceipt {eventId:string;createdAt:string;callerName:string;organizationName:string;symptom:string;canStart:boolean}
+interface PendingReceipt {eventId:string;workId:string|null;createdAt:string;callerName:string;organizationName:string;symptom:string;canStart:boolean}
 interface PendingPage {items:PendingReceipt[];nextCursor:string|null}
 
-function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConfirmed,initialOrganization,initialCompany,initialWebReceipt,onWebReceiptRegistered,initialPersonHint,initialCti=null}:{csrf:string;serviceId:string;open:boolean;onOpenChange:(open:boolean)=>void;onBeneficiaryConfirmed?:()=>void;initialOrganization?:{id:string;name:string};initialCompany?:string;initialWebReceipt?:PublicReceiptView;onWebReceiptRegistered?:()=>void;initialPersonHint?:ReceptionPersonHint;initialCti?:CtiReceptionHint|null}){
+function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConfirmed,onSelectWork,initialOrganization,initialCompany,initialWebReceipt,onWebReceiptRegistered,initialPersonHint,initialCti=null}:{csrf:string;serviceId:string;open:boolean;onOpenChange:(open:boolean)=>void;onBeneficiaryConfirmed?:()=>void;onSelectWork?:(id:string)=>boolean;initialOrganization?:{id:string;name:string};initialCompany?:string;initialWebReceipt?:PublicReceiptView;onWebReceiptRegistered?:()=>void;initialPersonHint?:ReceptionPersonHint;initialCti?:CtiReceptionHint|null}){
  const [mode,setMode]=useState<'NEW'|'EXISTING'>(initialOrganization?'EXISTING':'NEW');
  const [organizationName,setOrganizationName]=useState(initialCompany??initialWebReceipt?.company??''),[displayName,setDisplayName]=useState(initialWebReceipt?.name??'');
  const [email,setEmail]=useState(initialWebReceipt?.email??''),[symptom,setSymptom]=useState(initialWebReceipt?.description??'');
@@ -27,6 +27,7 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
  const [reason,setReason]=useState('');
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [receipt,setReceipt]=useState<Receipt|null>(null);
+ const [beneficiaryConfirmed,setBeneficiaryConfirmed]=useState(false);
  const [held,setHeld]=useState<PendingReceipt[]>([]),[heldCursor,setHeldCursor]=useState<string|null>(null);
  const [heldRevision,setHeldRevision]=useState(0),[heldLoading,setHeldLoading]=useState(false);
  const [heldError,setHeldError]=useState('');
@@ -50,6 +51,11 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
  }
  async function startHeld(item:PendingReceipt){
   if(pending.current||busy||open||!item.canStart)return;
+  if(item.workId){
+   // Resume the existing receipt without evaluating again or creating another Work.
+   setReceipt({eventId:item.eventId,workId:item.workId});setResumedSymptom(item.symptom);
+   onOpenChange(true);return;
+  }
   pending.current=true;setBusy(true);setHeldError('');
   onOpenChange(true);
   try{
@@ -63,7 +69,7 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
  const retry=useRef<{key:string;requestId:string}|null>(null);
  const pending=useRef(false);
  const changed=(change:()=>void)=>{
-  change();setReceipt(null);setError('');
+  change();setReceipt(null);setBeneficiaryConfirmed(false);setError('');
   // A retry after a network failure reuses the request ID only for an
   // identical payload. Changing any field creates a different request ID.
  };
@@ -97,15 +103,15 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
    {open?'受付画面を閉じる':'問い合わせを受付'}
   </button>
   {!open&&<section aria-label="保留中の受付">
-   <h3>保留中の受付</h3>
+   <h3>保留・支援対象未確認の受付</h3>
    <button type="button" className="secondary" disabled={busy||heldLoading} onClick={()=>setHeldRevision(n=>n+1)}>保留一覧を更新</button>
    {heldError&&<p role="alert">{heldError}</p>}
    {heldLoading&&<p>保留中の受付を確認しています…</p>}
-   {!heldLoading&&!heldError&&!held.length&&<p>保留中の受付はありません。</p>}
+   {!heldLoading&&!heldError&&!held.length&&<p>保留・支援対象未確認の受付はありません。</p>}
    <ul>{held.map(item=><li key={item.eventId}>
     <span>{item.organizationName} / {item.callerName} — {new Date(item.createdAt).toLocaleString('ja-JP')}</span>
     <p>{item.symptom}</p>
-    <button type="button" disabled={busy||heldLoading||!item.canStart} onClick={()=>void startHeld(item)}>対応を開始</button>
+    <button type="button" disabled={busy||heldLoading||!item.canStart} onClick={()=>void startHeld(item)}>{item.workId?'支援対象を確認':'対応を開始'}</button>
    </li>)}</ul>
    {heldCursor&&<button type="button" className="secondary" disabled={busy||heldLoading} onClick={()=>void moreHeld()}>さらに表示</button>}
   </section>}
@@ -160,12 +166,13 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
    {receipt&&<>
     <div role="status" className="scoped-write-notice">
      <p>受付記録を作成しました。問い合わせID: {receipt.eventId}</p>
-     {receipt.workId&&<p>Workが作成されました。支援対象の確認・権限付き表示は別の操作です。</p>}
+     {receipt.workId&&<p>Workが作成されました。下の支援対象企業を確認すると、閲覧権限のある対応一覧から参照できます。</p>}
      {resumedSymptom&&<p>問い合わせ内容：{resumedSymptom}</p>}
      {!receipt.workId&&<p>判断を保留した受付は、受付画面を閉じると保留一覧から確認できます。</p>}
     </div>
     <ScopedBeneficiaryConfirmation csrf={csrf} serviceId={serviceId}
-     eventId={receipt.eventId} onConfirmed={onBeneficiaryConfirmed}/>
+     eventId={receipt.eventId} onConfirmed={()=>{setBeneficiaryConfirmed(true);onBeneficiaryConfirmed?.();}}/>
+    {beneficiaryConfirmed&&receipt.workId&&onSelectWork&&<button type="button" onClick={()=>{if(onSelectWork(receipt.workId!))onOpenChange(false);}}>対応を開く</button>}
     <button type="button" className="secondary" onClick={()=>{
      setReceipt(null);setResumedSymptom('');setOrganizationName('');setDisplayName('');
      setEmail('');setSymptom('');setDecision('REQUIRED');setReason('');
@@ -288,6 +295,6 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
    }}}
    {...(initial?.organization?{initialOrganization:initial.organization}:{})} {...(initial?.company!==undefined?{initialCompany:initial.company}:{})}
    {...(initial?.personHint?{initialPersonHint:initial.personHint}:{})}
-   {...(onBeneficiaryConfirmed?{onBeneficiaryConfirmed}:{})}/>}
+   {...(onBeneficiaryConfirmed?{onBeneficiaryConfirmed}:{})} {...(onSelectWork?{onSelectWork}:{})}/>}
  </>;
 }

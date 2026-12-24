@@ -183,7 +183,9 @@ test('operational setup selects current contract and issues explicitly chosen bu
  const service={id:'30000000-0000-4000-8000-000000000001',name:'Synthetic Helpdesk',organizationId:'40000000-0000-4000-8000-000000000001',status:'ACTIVE'};
  const contract={id:'50000000-0000-4000-8000-000000000001',version:1,status:'ACTIVE',effective:true,effectiveFrom:'2026-01-01T00:00:00Z',effectiveTo:null};
  const writes:Record<string,unknown>[]=[];const dialogs:string[]=[];
- let failAt=0,accept=true;
+ let failAt=0,accept=true,multipleContracts=false;
+ const activeGrant={id:'60000000-0000-4000-8000-000000000001',actorId:operator.id,contractId:contract.id,scope:'SERVICE',recipientId:null,workId:null,object:'SUPPORT',operations:['READ'],status:'ACTIVE',effectiveFrom:contract.effectiveFrom,effectiveUntil:null};
+ const revokedGrant={...activeGrant,id:'60000000-0000-4000-8000-000000000002',object:'KNOWLEDGE',status:'REVOKED'};
  await page.route('**/api/**',r=>r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
  await page.route('**/portal-mode',r=>r.fulfill({json:{external:false,admin:true}}));
  await page.route('**/api/session',r=>r.fulfill({json:{ok:true,data:{operator,csrfToken:'synthetic'}}}));
@@ -193,7 +195,7 @@ test('operational setup selects current contract and issues explicitly chosen bu
  await page.route('**/api/admin/operational-setup?*',r=>{
   const active=new URL(r.request().url()).searchParams.get('serviceId')===service.id;
   return r.fulfill({json:{ok:true,data:{approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false}],
-   organizations:[{id:service.organizationId,name:'Synthetic Company'}],services:[service],invitations:[],contracts:active?[contract]:[],recipients:[],grants:[],channels:[],participants:[]}}});
+   organizations:[{id:service.organizationId,name:'Synthetic Company'}],services:[service],invitations:[],contracts:active?(multipleContracts?[contract,{...contract,id:'50000000-0000-4000-8000-000000000002',version:2}]:[contract]):[],recipients:[],grants:active?[activeGrant,revokedGrant]:[],channels:[],participants:[]}}});
  });
  await page.route('**/api/admin/scoped-grants',r=>{
   writes.push(r.request().postDataJSON());
@@ -205,8 +207,18 @@ test('operational setup selects current contract and issues explicitly chosen bu
  await setup.locator('summary').first().click();
  await setup.getByLabel('管理対象サービス').selectOption(service.id);
  await setup.getByText('サービス対象・業務権限割当て',{exact:true}).click();
- await expect(setup.getByLabel('適用する契約')).toHaveValue(contract.id);
+ await expect(setup.getByLabel('適用する契約')).toHaveCount(0);
  await expect(setup.locator('input[name="reason"]')).toHaveCount(0);
+ await expect(setup.getByRole('button',{name:'業務権限一覧',exact:true})).toBeVisible();
+ await expect(setup.getByText('取消済み',{exact:true})).toHaveCount(0);
+ await setup.getByRole('button',{name:'業務権限一覧',exact:true}).click();
+ const grantList=page.getByRole('dialog',{name:'業務権限一覧'});
+ await expect(grantList.getByRole('button',{name:'Synthetic Ownerの問い合わせ・対応権限を取消'})).toBeVisible();
+ await expect(grantList.getByRole('row').filter({hasText:'取消済み'})).not.toBeVisible();
+ await grantList.getByText('取消済みなどの履歴',{exact:true}).click();
+ await expect(grantList.getByRole('row').filter({hasText:'取消済み'})).toBeVisible();
+ await grantList.getByRole('button',{name:'閉じる',exact:true}).click();
+ await expect(grantList).toHaveCount(0);
  await expect(setup.getByRole('checkbox',{name:'問い合わせ・対応 参照',exact:true})).not.toBeChecked();
  await expect(setup.getByRole('checkbox',{name:'顧客情報 承認',exact:true})).not.toBeChecked();
  const form=setup.locator('form').filter({has:page.getByRole('button',{name:'業務権限を発行',exact:true})});
@@ -222,7 +234,7 @@ test('operational setup selects current contract and issues explicitly chosen bu
  expect(writes).toHaveLength(0);
  accept=true;
  await form.getByRole('button',{name:'業務権限を発行',exact:true}).click();
- await expect(setup.getByRole('status')).toContainText('業務権限の発行を完了');
+ await expect(setup.getByRole('status').filter({hasText:'業務権限の発行を完了'})).toBeVisible();
  expect(writes).toHaveLength(2);
  expect(writes[0]).toEqual(expect.objectContaining({actorOperatorId:operator.id,serviceId:service.id,contractProfileId:contract.id,scope:{kind:'SERVICE'},objectKind:'SUPPORT',operations:['READ','CREATE'],effectiveUntil:null,reason:'管理画面で明示選択した業務権限の発行'}));
  expect(writes[1]).toEqual(expect.objectContaining({actorOperatorId:operator.id,serviceId:service.id,contractProfileId:contract.id,scope:{kind:'SERVICE'},objectKind:'REGISTRY',operations:['READ'],effectiveFrom:writes[0]!.effectiveFrom}));
@@ -241,4 +253,13 @@ test('operational setup selects current contract and issues explicitly chosen bu
  await page.setViewportSize({width:390,height:844});
  await expect(form.getByRole('checkbox',{name:'問い合わせ・対応 参照',exact:true})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ const contractWarning=setup.getByRole('status').filter({hasText:'現在有効な契約が一意に確定できません。'});
+ // Wait for the previous read-back before testing a genuinely ambiguous contract.
+ await expect(contractWarning).toHaveCount(0);
+ multipleContracts=true;
+ await setup.getByRole('button',{name:'管理一覧を更新',exact:true}).click();
+ await expect(contractWarning).toBeVisible();
+ await select();
+ await expect(form.getByRole('button',{name:'業務権限を発行',exact:true})).toBeDisabled();
+ expect(writes).toHaveLength(4);
 });

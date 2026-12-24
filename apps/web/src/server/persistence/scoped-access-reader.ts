@@ -47,7 +47,7 @@ export interface ScopedSupportWorkSummary {
 /** A just-received inquiry remains non-authoritative until an Operator
  * explicitly attributes its beneficiary. Being a beneficiary is NOT
  * membership verification, identity verification, or an access Grant. */
-export interface ScopedPendingReceipt {eventId:string;createdAt:string;callerName:string;organizationName:string;symptom:string;canStart:boolean}
+export interface ScopedPendingReceipt {eventId:string;workId:string|null;createdAt:string;callerName:string;organizationName:string;symptom:string;canStart:boolean}
 export interface ScopedPendingReceiptPage {items:ScopedPendingReceipt[];nextCursor:string|null}
 export interface ScopedIntakeReceipt {
  eventId:string;serviceId:string;workId:string|null;
@@ -806,8 +806,8 @@ export class PgScopedAccessReader {
   if(!Number.isFinite(Date.parse(at)))return empty;
   return withTenant(this.pool,tenantId,async db=>{
    if(!await this.scopedCanCreateService(db,tenantId,actorId,serviceId,at))return empty;
-   const {rows}=await db.query<{event_id:string;created_at:Date;caller_name:string;organization_name:string;symptom:string;contract_profile_id:string}>(`
-    select e.id event_id,e.created_at,e.contract_profile_id,p.display_name caller_name,o.name organization_name,obs.content_text symptom
+   const {rows}=await db.query<{event_id:string;work_id:string|null;created_at:Date;caller_name:string;organization_name:string;symptom:string;contract_profile_id:string}>(`
+    select e.id event_id,w.id work_id,e.created_at,e.contract_profile_id,p.display_name caller_name,o.name organization_name,obs.content_text symptom
     from factact.support_events e
     join factact.contract_profiles c on c.tenant_id=e.tenant_id and c.id=e.contract_profile_id
       and c.service_id=e.service_id and c.status='ACTIVE' and c.effective_from<=$4::timestamptz
@@ -817,10 +817,15 @@ export class PgScopedAccessReader {
     join factact.people p on p.tenant_id=sr.tenant_id and p.id=sr.recipient_id
     join factact.organizations o on o.tenant_id=p.tenant_id and o.id=p.organization_id and o.status='ACTIVE'
     join factact.recipient_observations obs on obs.tenant_id=e.tenant_id and obs.support_event_id=e.id
+    left join factact.work w on w.tenant_id=e.tenant_id and w.support_event_id=e.id
+      and w.service_id=e.service_id and w.contract_profile_id=e.contract_profile_id and w.lane='SUPPORT'
     where e.tenant_id=$1 and e.created_by_operator_id=$2 and e.service_id=$3
       and e.caller_input_snapshot->>'kind' in ('NEW','EXISTING')
-      and not exists(select 1 from factact.requirement_evaluations ev
+      and (not exists(select 1 from factact.requirement_evaluations ev
         where ev.tenant_id=e.tenant_id and ev.support_event_id=e.id)
+        or (w.id is not null and w.status<>'COMPLETED'
+          and not exists(select 1 from factact.support_event_beneficiary_decisions d
+            where d.tenant_id=e.tenant_id and d.support_event_id=e.id)))
       and ($5::timestamptz is null or (e.created_at,e.id)<($5::timestamptz,$6::uuid))
     order by e.created_at desc,e.id desc limit $7`,
     [tenantId,actorId,serviceId,at,cursor?.createdAt??null,cursor?.eventId??null,limit+1]);
@@ -829,7 +834,7 @@ export class PgScopedAccessReader {
     const canStart=await this.authorizedInTransaction(db,actorId,{
       tenantId,serviceId,contractProfileId:row.contract_profile_id,scope:{kind:'SERVICE'},objectKind:'SUPPORT',operation:'UPDATE'
     },at);
-    items.push({eventId:row.event_id,createdAt:row.created_at.toISOString(),callerName:row.caller_name,organizationName:row.organization_name,symptom:row.symptom,canStart});
+    items.push({eventId:row.event_id,workId:row.work_id,createdAt:row.created_at.toISOString(),callerName:row.caller_name,organizationName:row.organization_name,symptom:row.symptom,canStart});
    }
    const last=items.at(-1);
    return {items,nextCursor:rows.length>limit&&last?Buffer.from(JSON.stringify({createdAt:last.createdAt,eventId:last.eventId})).toString('base64url'):null};
