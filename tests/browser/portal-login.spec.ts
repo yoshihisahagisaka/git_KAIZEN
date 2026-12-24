@@ -73,6 +73,10 @@ test('internal owner sees compact collapsed invitation management only after aut
   ?r.fulfill({json:{ok:true,data:{approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false}],organizations:[],services:[],invitations:[],contracts:[],recipients:[],grants:[],channels:[],participants:[]}}})
   :r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
  await page.goto(origin+'/');
+ await expect(page.getByRole('heading',{name:'問い合わせ・対応状況'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'外部利用者の招待・管理'})).toHaveCount(0);
+ await expect(page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})})).not.toBeVisible();
+ await page.getByRole('button',{name:'管理メニュー',exact:true}).click();
  const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
  await expect(setup).toBeVisible();
  await expect(setup).not.toHaveAttribute('open','');
@@ -111,6 +115,7 @@ test('internal owner sees compact collapsed invitation management only after aut
  await expect(page.getByRole('heading',{name:'問い合わせ・対応状況'})).toBeVisible();
  await expect(management).toHaveCount(0);
  await expect(setup).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'管理メニュー',exact:true})).toHaveCount(0);
  expect(posts).toBe(0);
 });
 
@@ -141,6 +146,7 @@ test('operational setup registers without manual audit reasons for ordinary crea
  });
  page.on('dialog',d=>{dialogs.push(d.message());void d.accept();});
  await page.goto(origin+'/');
+ await page.getByRole('button',{name:'管理メニュー',exact:true}).click();
  const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
  await expect(setup).toBeVisible();
  await setup.locator('summary').first().click();
@@ -203,6 +209,7 @@ test('operational setup selects current contract and issues explicitly chosen bu
  });
  page.on('dialog',d=>{dialogs.push(d.message());void(accept?d.accept():d.dismiss());});
  await page.goto(origin+'/');
+ await page.getByRole('button',{name:'管理メニュー',exact:true}).click();
  const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
  await setup.locator('summary').first().click();
  await setup.getByLabel('管理対象サービス').selectOption(service.id);
@@ -262,4 +269,59 @@ test('operational setup selects current contract and issues explicitly chosen bu
  await select();
  await expect(form.getByRole('button',{name:'業務権限を発行',exact:true})).toBeDisabled();
  expect(writes).toHaveLength(4);
+});
+
+// Layout-only receipt/detail fixture; existing PG Browser/Golden tests keep the
+// real authority, idempotency, persistence, and independent review assertions.
+test('internal operator workspace keeps response above fold and preserves draft while navigating',async({page})=>{
+ const operator={id:'20000000-0000-4000-8000-000000000001',tenantId:'10000000-0000-4000-8000-000000000001',displayName:'Synthetic Operator',tenantName:'Synthetic Tenant',roles:[],requestPortalOnly:false,readAuthorityMode:'SCOPED'};
+ const serviceId='40000000-0000-4000-8000-000000000001';
+ const work={workId:'70000000-0000-4000-8000-000000000001',serviceId,contractProfileId:'50000000-0000-4000-8000-000000000001',serviceRecipientId:'60000000-0000-4000-8000-000000000001',title:'合成担当者さんからの問い合わせ',status:'OPEN',nextAction:'問い合わせ内容を確認する',waiting:false,followUpAt:null,updatedAt:'2026-12-24T01:00:00Z',lifecycleRevision:0,recordRevision:0,canUpdate:true,registryOrganizationId:null,canClose:false,canReopen:false};
+ const entry={id:'80000000-0000-4000-8000-000000000001',revision:1,kind:'RESPONSE',occurredAt:work.updatedAt,responseText:'合成対応履歴',disposition:'INVESTIGATING',canCorrect:false};
+ let writes=0;
+ await page.setViewportSize({width:1440,height:900});
+ await page.route('**/api/**',r=>{
+  if(r.request().method()!=='GET')writes++;
+  return r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}});
+ });
+ await page.route('**/portal-mode',r=>r.fulfill({json:{external:false,admin:false}}));
+ await page.route('**/api/session',r=>r.fulfill({json:{ok:true,data:{operator,csrfToken:'synthetic'}}}));
+ await page.route('**/api/session/contexts',r=>r.fulfill({json:{ok:true,data:{contexts:[]}}}));
+ await page.route('**/api/request-contexts',r=>r.fulfill({json:{ok:true,data:[]}}));
+ await page.route('**/api/scoped/support-service-contexts?*',r=>r.fulfill({json:{ok:true,data:{items:[{id:serviceId,name:'合成ヘルプデスク',canReceive:true}],nextCursor:null}}}));
+ await page.route('**/api/scoped/support-work?*',r=>r.fulfill({json:{ok:true,data:{items:[work],nextCursor:null}}}));
+ await page.route('**/api/scoped/support-work/'+work.workId,r=>r.fulfill({json:{ok:true,data:work}}));
+ await page.route('**/api/scoped/support-work/'+work.workId+'/history?*',r=>r.fulfill({json:{ok:true,data:{work,entries:[entry],nextCursor:null}}}));
+ await page.route('**/api/scoped/support-work/'+work.workId+'/web-receipts',r=>r.fulfill({json:{ok:true,data:{items:[],nextCursor:null,canCorrect:false}}}));
+ await page.route('**/api/scoped/support-work/'+work.workId+'/related-inquiries',r=>r.fulfill({json:{ok:true,data:{items:[],canEdit:false,eventId:'90000000-0000-4000-8000-000000000001'}}}));
+ await page.goto(origin+'/');
+ const nav=page.getByRole('navigation',{name:'許可された対応'});
+ await expect(nav.getByRole('button',{name:'対応一覧',exact:true})).toHaveAttribute('aria-current','page');
+ await expect(nav.getByRole('button',{name:'管理メニュー',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'問い合わせ受付'})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'顧客企業の連絡先管理'})).toHaveCount(0);
+ await page.getByRole('button',{name:/合成担当者さんからの問い合わせ/}).click();
+ const detail=page.getByRole('region',{name:'選択した対応の詳細'});
+ const form=detail.getByRole('region',{name:'対応の記録'});
+ await expect(form.getByLabel('対応内容')).toBeVisible();
+ await expect(detail.getByRole('region',{name:'Web受付原文'})).toHaveCount(0);
+ await expect(detail.getByRole('region',{name:'関連問い合わせ'})).toHaveCount(0);
+ await expect(form.getByRole('button',{name:'対応を記録'})).toBeInViewport({ratio:1});
+ await form.getByLabel('対応内容').fill('未保存の合成入力');
+ await form.getByLabel('次回確認予定').fill('2026-12-25T14:00');
+ await detail.getByText('関連問い合わせを確認',{exact:true}).click();
+ await expect(detail.getByRole('region',{name:'関連問い合わせ'})).toBeVisible();
+ await detail.getByText('関連問い合わせを確認',{exact:true}).click();
+ await expect(form.getByLabel('対応内容')).toHaveValue('未保存の合成入力');
+ await nav.getByRole('button',{name:'受付・保留',exact:true}).click();
+ await expect(page.getByRole('region',{name:'問い合わせ受付',exact:true})).toBeVisible();
+ await expect(form).toHaveCount(0);
+ await nav.getByRole('button',{name:'対応一覧',exact:true}).click();
+ await expect(form.getByLabel('対応内容')).toHaveValue('未保存の合成入力');
+ await expect(form.getByLabel('次回確認予定')).toHaveValue('2026-12-25T14:00');
+ await expect(detail.getByRole('region',{name:'対応履歴'})).toContainText('合成対応履歴');
+ await page.setViewportSize({width:390,height:844});
+ await expect(form.getByLabel('対応内容')).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+ expect(writes).toBe(0);
 });

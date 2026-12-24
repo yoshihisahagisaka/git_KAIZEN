@@ -2,7 +2,7 @@ import {useEffect,useState} from 'react';
 import {api} from './api.js';
 type Item={identity_id:string;operator_id:string;email:string;status:string;invited_until:string};
 type Context={service_id:string;contract_profile_id:string;service_name:string;partner_name:string};
-export function PortalAdminUI({csrf}:{csrf:string}){
+export function PortalAdminUI({csrf,onAvailabilityChange}:{csrf:string;onAvailabilityChange?:(available:boolean)=>void}){
  const [items,setItems]=useState<Item[]>([]),[contexts,setContexts]=useState<Context[]>([]),[visible,setVisible]=useState(false);
  const [open,setOpen]=useState(false);
  const [email,setEmail]=useState(''),[name,setName]=useState(''),[choice,setChoice]=useState(''),[replace,setReplace]=useState<Item|null>(null);
@@ -12,6 +12,7 @@ export function PortalAdminUI({csrf}:{csrf:string}){
   setItems(data.items);setContexts(data.contexts);setVisible(true);
  };
  useEffect(()=>{void refresh().catch(()=>setVisible(false));},[csrf]);
+ useEffect(()=>{onAvailabilityChange?.(visible);},[visible,onAvailabilityChange]);
  if(!visible)return null;
  return <section className="policy-admin" aria-label="外部利用者の招待・管理">
   <div className="policy-admin-heading"><div><h2>外部利用者の招待・管理</h2>

@@ -15,7 +15,7 @@ function value(f:FormData,k:string){return String(f.get(k)??'').trim();}
 function contractLabel(c:SetupOverview['contracts'][number]){return '契約 v'+c.version+'（'+new Date(c.effectiveFrom).toLocaleDateString('ja-JP')+' ～ '+(c.effectiveTo?new Date(c.effectiveTo).toLocaleDateString('ja-JP'):'期限なし')+'）';}
 function organizationOptions(data:SetupOverview){return data.organizations.map(o=><option key={o.id} value={o.id}>{o.name}</option>);}
 function actorOptions(data:SetupOverview){return data.actors.filter(a=>a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.name}（{a.email}）{a.id===data.approverId?' / 自分':''}</option>);}
-export function OperationalSetupUI({csrf}:{csrf:string}){
+export function OperationalSetupUI({csrf,onAvailabilityChange}:{csrf:string;onAvailabilityChange?:(available:boolean)=>void}){
  const [data,setData]=useState<SetupOverview|null>(null),[service,setService]=useState('');
  const [loadedService,setLoadedService]=useState(''),[query,setQuery]=useState(''),[search,setSearch]=useState(''),[scope,setScope]=useState(''),[busy,setBusy]=useState(false);
  const [notice,setNotice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
@@ -35,6 +35,7 @@ export function OperationalSetupUI({csrf}:{csrf:string}){
   finally{setBusy(false);setRevision(n=>n+1);}
  }
  function submit(handler:(f:FormData)=>void){return (e:FormEvent<HTMLFormElement>)=>{e.preventDefault();if(!busy)handler(new FormData(e.currentTarget));};}
+ useEffect(()=>{onAvailabilityChange?.(!!data);},[!!data,onAvailabilityChange]);
  if(!data)return null;
  const effective=data.contracts.filter(c=>c.effective);
  const actorName=(actor:string)=>data.actors.find(a=>a.id===actor)?.name??'外部または登録停止済みの担当者';

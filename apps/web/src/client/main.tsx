@@ -120,17 +120,18 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
       setError('所属先を切り替えられませんでした。再読み込みしてログイン状態を確認してください。');
     } finally {setLoading(false);}
   }
-  return <main className={session&&!external&&!portalPath&&session.operator.requestPortalOnly!==true?'internal-shell':undefined}>
+  const internalScoped=!!session&&!external&&!portalPath&&session.operator.requestPortalOnly!==true&&session.operator.readAuthorityMode==='SCOPED';
+  return <main className={session&&!external&&!portalPath&&session.operator.requestPortalOnly!==true?(internalScoped?'internal-shell internal-scoped-shell':'internal-shell'):undefined}>
     <header><strong>{brand}</strong><span>From Fact to Action.</span></header>
     {loading ? <p role="status">確認しています…</p> : error ? <p role="alert">{error}</p> : session ? <>
       <div className="account"><p>{session.operator.displayName} / {session.operator.tenantName}</p>
       {!external&&<SessionContextPicker key={`${session.operator.tenantId}:${session.operator.id}`} session={session} onSwitch={switchContext}/>}
       <button className="secondary" onClick={() => void logout()}>ログアウト</button></div>
       <RequestEntryPoint key={`requests:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} portalOnly={external||portalPath||session.operator.requestPortalOnly===true} initialId={/^\/requests\/([0-9a-f-]{36})$/i.exec(window.location.pathname)?.[1]??null}>
-      {!external&&session.operator.readAuthorityMode==='SCOPED'&&session.operator.requestPortalOnly!==true&&<OperationalSetupUI key={`setup:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}/>}
-      <OperatorPolicyAdminUI key={`policy:${session.operator.tenantId}:${session.operator.id}`}
-        csrf={session.csrfToken}/>
-      {!external&&portalAdmin&&<PortalAdminUI csrf={session.csrfToken}/>}
+      {!internalScoped&&!external&&session.operator.readAuthorityMode==='SCOPED'&&session.operator.requestPortalOnly!==true&&<OperationalSetupUI key={`setup:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}/>}
+      {!internalScoped&&<OperatorPolicyAdminUI key={`policy:${session.operator.tenantId}:${session.operator.id}`}
+        csrf={session.csrfToken}/>}
+      {!internalScoped&&!external&&portalAdmin&&<PortalAdminUI csrf={session.csrfToken}/>}
       {session.operator.readAuthorityMode==='INTERNAL_V1' && session.operator.roles.includes('ADMIN')&&
        <ProcedurePageAdmin key={`procedure:${session.operator.tenantId}:${session.operator.id}`}
         csrf={session.csrfToken}/>}
@@ -138,7 +139,7 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
         ? <JoinUI key={`${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} operator={session.operator}/>
         : session.operator.readAuthorityMode==='SCOPED'
           ? <ScopedSupportUI key={`${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}
-            initialCti={cti}/>
+            initialCti={cti} internalWorkspace={internalScoped} portalAdmin={portalAdmin}/>
           : <p role="alert">このアカウントで利用できる画面を確認できませんでした。管理者にお問い合わせください。</p>}
       </RequestEntryPoint>
     </> : external ? <PortalLogin onAuthenticated={()=>window.location.reload()}/> : <div className="login"><h1>FACTACTへようこそ</h1><p>登録済みのGoogleアカウントでログインしてください。</p><a className="button" href={portalPath||/^\/requests\/[0-9a-f-]{36}$/i.test(window.location.pathname)?"/auth/login?returnTo="+encodeURIComponent(window.location.pathname):"/auth/login"}>Googleでログイン</a></div>}

@@ -22,7 +22,7 @@ const blankCells=():DraftCells=>({NEWCOMER:'',STANDARD:'',LEAD:''});
 /** The UI is not the authorization boundary. The component remains invisible
  * unless an administrator-only DB read succeeds. Every command independently
  * checks that same OIDC subject and current membership under a database lock. */
-export function OperatorPolicyAdminUI({csrf}:{csrf:string}){
+export function OperatorPolicyAdminUI({csrf,onAvailabilityChange}:{csrf:string;onAvailabilityChange?:(available:boolean)=>void}){
   const [authorized,setAuthorized]=useState(false);
   const [overview,setOverview]=useState<OperatorPolicyOverview|null>(null);
   const [activation,setActivation]=useState<PolicyActivationOverview|null>(null);
@@ -163,6 +163,7 @@ export function OperatorPolicyAdminUI({csrf}:{csrf:string}){
     if(result)setActivationStopReason('');
   }
 
+ useEffect(()=>{onAvailabilityChange?.(authorized);},[authorized,onAvailabilityChange]);
   if(!authorized)return null;
   const service=overview?.service;
   const selectedActor=overview?.actors.find(item=>item.id===actorId);

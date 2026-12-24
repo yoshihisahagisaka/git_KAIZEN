@@ -187,7 +187,7 @@ function ScopedSupportIntake({csrf,serviceId,open,onOpenChange,onBeneficiaryConf
 /** Reception context is chosen before opening the form. CREATE candidates
  * are not the Work READ directory; existing authorized Work remains available
  * independently. Server-side command authorization is unchanged. */
-export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceChange,contextLocked=false,activeWork=null,returnRevision=0,onSelectWork,initialCti=null}:{csrf:string;onBeneficiaryConfirmed?:()=>void;onServiceChange:(serviceId:string)=>void;contextLocked?:boolean;activeWork?:string|null;returnRevision?:number;onSelectWork?:(id:string)=>boolean;initialCti?:CtiReceptionHint|null}){
+export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceChange,contextLocked=false,activeWork=null,returnRevision=0,onSelectWork,initialCti=null,receptionVisible=true}:{csrf:string;receptionVisible?:boolean;onBeneficiaryConfirmed?:()=>void;onServiceChange:(serviceId:string)=>void;contextLocked?:boolean;activeWork?:string|null;returnRevision?:number;onSelectWork?:(id:string)=>boolean;initialCti?:CtiReceptionHint|null}){
  const [services,setServices]=useState<Service[]>([]);
  const [cursor,setCursor]=useState<string|null>(null);
  const [chosen,setChosen]=useState('');
@@ -235,7 +235,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
   finally{setMoreBusy(false);}
  }
  return <>
-  <section aria-label="受付サービスコンテキスト" className="card">
+  <section aria-label="受付サービスコンテキスト" className="card scoped-service-context">
    <h2>対応サービス</h2>
    {loading&&<p role="status">受付可能なサービスを確認しています…</p>}
    {error&&<><p role="alert">{error}</p><button type="button" className="secondary" disabled={open||moreBusy||contextLocked} onClick={()=>setRefresh(n=>n+1)}>受付サービスを再確認</button></>}
@@ -253,6 +253,7 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
    {open&&!single&&<p>サービスを切り替えるには受付画面を閉じてください。</p>}
    {contextLocked&&!single&&<p>サービスを切り替えるには現在の対応を保存して閉じてください。</p>}
   </section>
+  <div className="scoped-reception-body" hidden={!receptionVisible}>
   {service&&!service.canReceive&&<p>このサービスでは対応の閲覧が可能ですが、新規受付権限はありません。</p>}
   {service?.canReceive&&!open&&!activeWork&&<WebReceiptList key={'web-receipts:'+service.id+':'+queueVersion} serviceId={service.id} disabled={contextLocked} onSelect={item=>{
    setCti(null);
@@ -296,5 +297,6 @@ export function ScopedReceptionWorkspace({csrf,onBeneficiaryConfirmed,onServiceC
    {...(initial?.organization?{initialOrganization:initial.organization}:{})} {...(initial?.company!==undefined?{initialCompany:initial.company}:{})}
    {...(initial?.personHint?{initialPersonHint:initial.personHint}:{})}
    {...(onBeneficiaryConfirmed?{onBeneficiaryConfirmed}:{})} {...(onSelectWork?{onSelectWork}:{})}/>}
+  </div>
  </>;
 }
