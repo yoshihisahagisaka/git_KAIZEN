@@ -30,8 +30,44 @@ Tenantは分離境界であり契約先ではない。企業・個人等に固�
 ## 3. Registry・連絡先とアカウント
 
 Organization/Person → 複数Contact Point（電話等）。企業の代表番号/共用番号、社員の直通/携帯を表現し、有効期間と履歴、既存確認・訂正・失効を保つ。同じ番号を複数候補とすることを許容し、電話はCTI候補のみ、認証・権限には使わない。
-Organization/Person → 複数の業務Account（利用システム、アカウント識別子、状態、有効関係）。既存Person HAS_ACCOUNT Account、Account BELONGS_TO Application等のTyped RelationとRegistryを流用。企業のアカウントも企業との明示的な関係で表現し、担当者を推定しない。既存実装で未対応の関係だけを正規の経路に追加する。パスワードや秘密をこの管理画面に保存しない。
+Organization/Person → 複数の業務Account（利用システム、アカウント識別子、状態、有効関係）。Person HAS_ACCOUNT Account、Account BELONGS_TO Application等のTyped Relationは既存**設計**であり、固定実装には対応するテーブル・登録コマンドがない（[Preflight](https://github.com/yoshihisahagisaka/git_KAIZEN/pull/209#issuecomment-8109221942)）。既存Organization/Person、Contact Pointの変更確認・履歴、権限、DB境界を流用し、業務AccountとApplicationおよび所有関係のみ3Aの最小additive実装を行う。企業のアカウントも企業との明示的な関係で表現し、担当者を推定しない。パスワードや秘密をこの管理画面に保存しない。
 業務Account、Contact Point、Portal Email Identityは別。企業は個別本人認証の複数ポータル利用者を持てる。1人が複数サービス/立場を使う場合は資格を明示し、同一認証主体を重複作成しない。既存の生存email/operator一意性・OTP・端末記憶・失効を維持する。複数ログインメールを同一人に付与する機能は今回の業務アカウント複数化とは別であり、要件なく実装しない。
+
+## 3A. 業務Accountの不足実装に対する追加実装契約（2026-12-27）
+
+### 事実と適用範囲
+
+固定8da6d9f13e0cadeb13fc24b328bef62a5fb9d8eeでのOwner報告・PR #209 #8109221942とDDL照合：20260909000200_join_slice.sqlのrelationsはPERSON → USES_PRIMARY_DEVICE → DEVICE専用。型・FK・一意制約及びjoin-repositoryは端末割当の正本。既存業務Account/Application実装は特定できていない。別レーンの認証Account/Portal Identityを流用するのは意味・権限が異なるため不適切。共通標準の横断索引とFACTACT再利用監査に該当する業務Account CRUDの成功証跡なし（横断コード検索も該当結果なし、全リポジトリ不存在の証明ではない）。既存実績をADAPT：20261126000900_contact_points.sql、20261129000600_contact_point_add_commands.sql、20261129000700_contact_point_add_workspace.sql、20261129001000_contact_point_lifecycle_commands.sql、20261129001100_contact_point_lifecycle_workspace.sql、20261205000100_executor_function_acl_finalization.sql、ContactManagement/ScopedAccessReader、Person/Organization Recipientの既存型。実装方式の不足をここで補完し、Ownerが承認済みの複数業務Account登録/確認/訂正/失効/履歴だけを実現する。既存端末relationsには一切変更を加えない。新規認証、IDaaS、パスワード保管、外部Account作成/削除/同期、汎用Relationエンジン、別管理基盤は対象外。
+
+### Storage（後続additive migration、固定manifest/ACL ledgerに追記）
+
+概念名と物理名を固定。各テーブルは id uuid PK、tenant_id uuid NOT NULL、unique(tenant_id,id)、tenant FK、FORCE RLS、既存tenant境界と同一の最小ACL。既存署名・配備済みSQL/manifestの既存項目/端末関係を変更しない。
+
+| 物理テーブル | 必須項目・制約 |
+|---|---|
+| factact.applications | name text（1–200）、namespace_key text（1–200、大小文字を保持）、created_at、source_change_id；unique(tenant_id,namespace_key)；実際のアカウント名前空間を明示指定、単なる表示名による自動統合禁止。異なる顧客・環境で同一名称の場合も区別可能 |
+| factact.business_accounts | application_id uuid NOT NULL、account_identifier text（1–320、大小文字・識別子保持）、created_at、source_change_id；unique(tenant_id,application_id,account_identifier)、複合FK(tenant_id,application_id)→applications。識別子はtrimした入力、制御文字禁止、メール形式・小文字化の強制なし。秘密情報保存欄なし |
+| factact.business_account_assignments | account_id uuid NOT NULL、organization_id uuid NULL、person_id uuid NULL（排他的OR）、status ACTIVE/ENDED、effective_from/effective_to timestamptz、started_by_change_id、ended_by_change_id、verified_at、created_at；複合FK(tenant_id,account_id)→business_accounts、(tenant_id,organization_id)→organizations、(tenant_id,person_id)→people |
+| factact.business_account_change_requests | immutable typed source（下記）; service/contract/recipient/actor/ownerの複合FKとtenant分離。提案者がsource、対象の正本を直接更新不可 |
+
+source_change_id、started_by_change_idとended_by_change_idは既存changes(tenant_id,id)複合FK。終了状態はeffective_to及びended_by_change_idと一致し、effective_to >= effective_from。各Accountに対するOrganization・Personの複数明示関係は許容し、同じ所有者と同じAccountのACTIVE関係だけを部分uniqueで禁止（organization_id/person_idそれぞれ別index）。所有関係の登録はその所有者からのaccount表示にのみ使い、他所有者の列挙や権限を生まない。登録済みAccountの新たな関係を作る場合も独立確認必須。存在は未認可の検索/エラーから漏らさない。ApplicationとAccountの識別情報を上書きしない。訂正は新しい識別子への関係追加と旧関係終了を原子的に実行。再登録は新しい関係行、既存終了行の再活性化は禁止。退役はFACTACTの管理上の関係終了であって外部アカウント無効化ではない。未知の外部状態・実在開始日は作らない。effective_from/toは確認確定時刻（knowledge validity）、実際の発生時刻と混同しない。既存データの自動補完/backfillなし。
+
+### Command contract（既存Contact Pointのsource → Change → 独立確認 → Commitを適応）
+
+- request DTO: requestId, serviceId, contractProfileId, serviceRecipientId, owner:{kind:'ORGANIZATION'|'PERSON',id:uuid}, operation:'ADD'|'REPLACE'|'RETIRE', applicationRef:{applicationId:uuid} OR {name,namespaceKey}, accountIdentifier, assignmentId, sourceLabel(1–200), reason(1–1000)。ADDはapplicationRef/accountIdentifier必須・assignmentIdなし、RETIREはACTIVE assignmentId必須・新識別子なし、REPLACEはACTIVE assignmentIdと新applicationRef/accountIdentifier必須。空値・過長・制御文字・未定義fieldはZodとDBで拒否。DTOにpassword/token/secret/認証資格項目なし。ADDの既存Account再利用は同じ明示名前空間・同一識別子かつ確認済み所有関係の登録として扱い、他所有者の情報を応答しない。新規namespace衝突時はgeneric conflict、権限外のID/詳細を返さない。
+- sourceに全request context、owner_type/owner_id（実FKはorg/personの排他的列、生成列でowner_id/typeを導出）、旧assignmentId、旧状態・開始時刻・accountIdのsnapshot、新Application識別子/Account識別子、sourceLabel/reason/actor/created_atを固定保存。exactly-one source checkに business_account_change_request_id＋business_account_owner_id を追加し、既存全分岐は両列NULLのときだけ、追加分岐は旧source列全NULL・change_kind='BUSINESS_ACCOUNT_RELATION'・change_type='KNOWLEDGE_STATE_CHANGE'・subject_type=owner_type・Person subject_id=owner_id、Organization subject_id NULL。sourceとの複合FK(tenant,source,owner,proposed_by,subject_type)、unique(tenant,source)、二者チェックをContact Additionと同様に追加。旧Changeを読み書きする経路から新sourceを除外するrestrictive SELECT/INSERT/UPDATE policyを付与（既存PUBLIC/Runtime直接アクセス不可）。既存changesの制約一覧をそのまま維持、移行の際に旧source分岐を削除・緩和しない。
+- factact.business_account_propose_session(session_hash, request_uuid, service_uuid, contract_uuid, recipient_uuid, typed jsonb) → change UUID。session由来tenant/actor、現在有効で一意の契約・サービス・recipientの厳密な一致、内部SCOPED非portal-onlyを確認。ownerはORGANIZATION recipientなら該当orgまたはその有効所属Person、PERSON recipientなら該当本人のみ（組織全体の権限にならない）。既存20261106001400のrecipient_type/recipient_id/recipient_organization_idを型に従い使用。権限は既存REGISTRY READ+CREATE（ADD）、READ+UPDATE（REPLACE/RETIRE）、SERVICE/SERVICE_RECIPIENTの対象一致。Contact Addのpolicy activationまたはSTOP時fallback禁止、lock_scoped_actor_authorityと既存policy/contract/recipient/ownerロックを踏襲。旧contact_add_authorizedはOrganization専用なので直接Personに転用せず、同じチェックに型付きPerson分岐を追加する。新しいgrant categoryや権限緩和なし。
+- factact.business_account_confirm_session(session_hash,change_uuid,summary) → change UUID。現行有効な内部REGISTRY READ+REVIEW+APPROVE、別actor、proposed sourceの正本を再照合し、旧assignment/owner/namespaceのsnapshotと一致した場合のみ1 transactionでChange verified/committed、関係追加/終了、audit。権限・所属変更・失効・stale snapshot・重複でSTOP、部分更新なし。既存requestId再試行は同一actor・同一payloadのみ同一結果、同ID異payloadはconflict、同reviewerによる確定済み同一Change再実行は状態不変、自己確認は常に禁止。非確認提案は正本に反映しない。sourceとhistoryのUPDATE/DELETE禁止。Application/AccountのINSERT及び関係INSERT/終了列UPDATEのみ付与、退役行の再変更禁止。既存factact_contact_executorのNOLOGIN/NOBYPASSRLS、session-bound SECURITY DEFINER、固定search_path、ACL finalizationの方法を適応。新しいDB Role・基盤を作らない。実行者には関数EXECUTEのみ、Runtimeへの表直読・直書・Role membershipなし。source監査にはIDとoperation、状態、時刻を記録し識別子・秘密・セッションをログに出さない。
+- factact.business_account_list_session(session_hash,service_uuid,contract_uuid,recipient_uuid,owner_kind,owner_uuid,limit,cursor) → scope内のAccount/サービス名/名前空間/関係状態/確認日時のみ。factact.business_account_queue_session(...,mode OWN/REVIEW,limit,cursor) → 許可された提案のみ。既存Contact queueの上限・cursor・stale response/入力検証・自己確認禁止を適応。readはREGISTRY READ、reviewはREAD+REVIEW+APPROVE。候補Applicationはこのscope内の既に閲覧できるAccountからのみ提示。テナント全体のアカウント/名前空間リストは作らない。
+
+### UI/統合
+
+既存ContactManagementの「サービス利用対象」→企業または本人→連絡先/業務アカウントの選択を共通化し、Accountは「利用システム名」「アカウント識別子」「登録根拠」「状態/履歴」。新規/訂正/利用終了、確認待ち、確認者による確定を現在のContactManagement/ScopedRegistryReview UIの方法で実現。通常利用者はUUID入力不要、新規namespaceは表示名とは別の明示識別名、既存namespaceは認可済み候補から選択。既存本人/企業情報、電話関連、Portal資格・認証は別のまま。現行Contact Pointの物理テーブルは企業・個人両方対応だが、現行contact_add_lock_contextとdirectory/readはOrganization Recipient専用。直接Person RecipientがOrg未登録でも許可済み本人の連絡先/業務Accountにアクセスできるよう、既存Contact Pointの権限・確認・履歴をPerson分岐に適応する。Org Recipientなら既存経路のみ。新たな電話マスターを作成しない。Portal利用者本人にRegistry編集を自動付与しない。
+
+### 差分検証と実行条件
+
+既存Contact Point Golden、browser、Registry fixture、隔離PG17、manifest/ACL検証を適応。企業AとPerson Pそれぞれに2種類のAccount、同名異namespace、同一scopeの重複拒否、他service/contract/recipient/tenant拒否、同じ企業に所属する別Personからの不正操作拒否、無効な所属/契約/権限・policy activation後拒否、自己確認拒否、未確認非表示、訂正・利用終了・履歴・同一requestId再実行・stale競合・直接SQL書込拒否。既存device relations不変・既存Contact Pointまで再設計しない。標準5ゲートに含め、追加の独立ゲート/環境は作らない。
+本追加仕様は既承認の業務Account機能を実行可能にする設計統括の補足であり、新しい事業要件・外部公開承認・実装PASSではない。コードの組込時は固定DDL最終状態/制約/ACLに従って正確なSQLと既存APIへの結線を行い、Scopeを拡張しない。既存の新規実装禁止は再利用可能な機能の重複に適用し、未実装と確認された本最小差分まで禁止する意味ではない。5ゲートは未実行のまま、再開後に一括実装・検証する。
 
 ## 4. ポータル立場と境界
 
