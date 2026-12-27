@@ -66,6 +66,11 @@ The repository, not chat history, is the source of truth. When a material Busine
 26. `15-first-vertical-slice-contract-v1.md` — **CANONICAL IMPLEMENTATION CONTRACT**
 27. `16-existing-resource-reuse-audit.md` — **CANONICAL IMPLEMENTATION REFERENCE**
 
+### FACTACT common service / portal design
+
+- `factact-common-service-operating-context-decision-20261213.md` — **CANONICAL**
+- `factact-service-recipient-portal-administration-canonical-20261227.md` — **CANONICAL — Owner approved; implementation/acceptance pending**
+
 ### FACTACT current implementation checkpoints
 
 - `bootstrap.md` — local bootstrap and verification

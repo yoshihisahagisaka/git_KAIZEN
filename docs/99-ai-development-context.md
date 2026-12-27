@@ -6,6 +6,8 @@
 
 Common service operating context: [FACTACT Common Service Operating Context Decision](./factact-common-service-operating-context-decision-20261213.md)
 
+Service Recipient, portal roles and administration: [Owner-approved canonical decision (2026-12-27)](./factact-service-recipient-portal-administration-canonical-20261227.md). Read before changing service setup, recipient/contact/account management, or portal authority.
+
 ---
 
 # 1. Product Identity
