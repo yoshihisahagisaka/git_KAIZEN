@@ -81,6 +81,80 @@ source_change_id、started_by_change_idとended_by_change_idは既存changes(ten
 認証主体と資格を分離し、資格は tenantId + serviceId + contractProfileId + role（契約先側/利用対象側）+ recipientId（利用対象側は必須）+ actor/identity と有効期間・操作の組。Organization/Person Recipientは既存Service Recipient IDを参照、契約下の正しい対象であることをサーバ/DBで強制。契約先側にrecipientIdを混ぜない。立場・契約が複数ならログイン後に許可されたコンテキストを明示選択（単一のみ既存の自動選択可）。任意IDやUIの選択肢は権限証明にならない。
 現在のPARTNERは契約単位であり、利用対象側の資格を同じPARTNERに割り当てるのは禁止。Service Requestに利用対象を明示関連付け、一覧・詳細・作成・返信・状態・通知/未読・リンク遷移・将来のPush配送・購読取消を同じ実効資格に照らして判定する。対象不明の既存依頼は既存契約先/提供側の正当な閲覧を維持、利用対象側への自動公開禁止。本人の所属、電話、メール、企業名文字列を根拠に過去依頼を割当しない。契約/対象/資格の失効後、直接URL・既存セッション/端末でも拒否。別契約/別Tenantは禁止。資格停止と本人認証全体の停止を分け、後者は全サービス・端末に影響することを確認表示する。既存メール・認証・内部API拒否、CSRF、RLS、SECURITY DEFINERの制約を維持する。
 
+## 4A. 契約とサービス利用対象の明示的な紐付け・更新（2026-12-27）
+
+### 固定実装の不足と決定
+
+[Preflight #8109550273](https://github.com/yoshihisahagisaka/git_KAIZEN/pull/209#issuecomment-8109550273)の指摘を原本で確認。20260909000100_platform_baseline.sqlのcontract_profilesはservice_id/version/有効期間/状態を保持。20260909000200_join_slice.sqlと20261106001400_organization_service_recipient.sqlのservice_recipientsはservice×Person/Organizationであり契約版IDを保持しない。20261106001600_scoped_actor_grants.sql及びContact Point sourceはそれぞれserviceに合うcontract FKとrecipient FKを持つのみで、その組合せの契約所属の証明にはならない。20261221000100_operational_setup.sqlのsetup_attach_recipient・setup_admin_overviewもservice単位。既存のサービス利用対象、Actor grant、過去依頼、人物所属を新しい契約所属の証明として推定・移行してはならない。
+
+同じcontract_profile_idのままの定期的な請求・通常継続（契約版変更なし）で利用対象/Portal本人を再登録する必要はない。ただし既存版の有効期限切れ後の権限延長は自動で行わない。新しいcontract_profile_id（更新・契約条件変更・再契約・別契約）について既存版と同一の権利と推定しない。契約版が別なら明示設定が必要。企業/個人、Service Recipient ID、電話、業務Account、認証Identityはそのまま再利用し、契約との関係だけを登録する。管理者は既存利用対象一覧から必要な対象を選択・一括確定できる（全件の暗黙継承なし）。既存有効Portal本人に対する新契約の利用資格も管理者が別に明示確認・発行する。利用対象の紐付けだけではPortal資格を作らない。対象の既存有効Identityには新資格の確認・発行のための再招待/メール送信/OTP再登録は不要。未招待・失効Identityは既存招待・再招待フローのみ。旧資格の書換え・復活・セッションへの暗黙追加は禁止。役割・対象・操作の選択が必須。新契約から旧契約の依頼履歴を自動参照しない。
+
+既存成功方式をADAPT：FACTACTのscoped grantの明示発行/取消・有効期間・二つの複合FK、既存setup管理者認可、監査、request context lock、Portal既存Identity（新認証基盤不要）。横断：Secure Send [PR #22 #7647589523](https://github.com/yoshihisahagisaka/atlib-ppap-file-transfer/pull/22#issuecomment-7647589523) 隔離DBで契約・履歴・append-only・境界PASS、[同PR #7658069184](https://github.com/yoshihisahagisaka/atlib-ppap-file-transfer/pull/22#issuecomment-7658069184) の版変更と継続期間の分離は設計指示（商用実接続PASSではない）。異なる契約/課金テーブルのコピーはしない。FACTACTの独立した契約×recipient所属実装は未実装と確認され、必要な1関係テーブルのみ追加する。
+
+### 最小additive schema
+
+配備済みMigration・旧Service Recipient・端末relations・既存契約履歴は変更しない。以下を後続migrationの契約所属部分のDDLとして固定（既存manifest/ACL ledgerへ追記、RLS/関数は後述）。status ACTIVEは発行済みであって今有効という意味ではない。実効判定は時間・契約・サービス・対象・資格により行う。失効済み行を再利用しない。
+
+```sql
+create table factact.contract_service_recipients (
+ id uuid primary key,
+ tenant_id uuid not null,
+ service_id uuid not null,
+ contract_profile_id uuid not null,
+ service_recipient_id uuid not null,
+ status text not null default 'ACTIVE' check(status in ('ACTIVE','REVOKED')),
+ effective_from timestamptz not null,
+ effective_until timestamptz,
+ issued_by_operator_id uuid not null,
+ issued_at timestamptz not null,
+ issued_reason text not null check(length(btrim(issued_reason)) between 1 and 1000),
+ revoked_by_operator_id uuid,
+ revoked_at timestamptz,
+ revocation_reason text,
+ unique(tenant_id,id),
+ unique(tenant_id,id,service_id,contract_profile_id,service_recipient_id),
+ check(effective_until is null or effective_until > effective_from),
+ check((status='ACTIVE' and revoked_by_operator_id is null and revoked_at is null and revocation_reason is null)
+    or (status='REVOKED' and revoked_by_operator_id is not null and revoked_at is not null
+        and revoked_at>=issued_at and revocation_reason is not null
+        and length(btrim(revocation_reason)) between 1 and 1000)),
+ foreign key(tenant_id,contract_profile_id,service_id)
+   references factact.contract_profiles(tenant_id,id,service_id),
+ foreign key(tenant_id,service_recipient_id,service_id)
+   references factact.service_recipients(tenant_id,id,service_id),
+ foreign key(tenant_id,issued_by_operator_id) references factact.operators(tenant_id,id),
+ foreign key(tenant_id,revoked_by_operator_id) references factact.operators(tenant_id,id)
+);
+create unique index contract_service_recipients_one_unrevoked
+ on factact.contract_service_recipients(tenant_id,service_id,contract_profile_id,service_recipient_id)
+ where status='ACTIVE';
+alter table factact.contract_service_recipients enable row level security;
+alter table factact.contract_service_recipients force row level security;
+revoke all on factact.contract_service_recipients from public,factact_runtime;
+```
+
+FKの参照先一意制約は既存20261106001600及び20260909000200に存在。認可利用側から参照する正本はこの関係ID（bindingId）。新しいrecipient側資格にはbindingId、tenant/service/contract/recipientの5列複合FK必須。新たにrecipientを指定する対応依頼にも同じ5列FK。既存依頼/新規契約先側・提供側依頼で対象未指定の場合は両方NULL（bindingIdとrecipientIdのNULL一致CHECK）、recipient側の新規作成では両方必須。旧の依頼を名称、Work、grant、所属等から自動backfillしない。過去行のbinding参照は削除せず履歴として保持（ON DELETE CASCADEなし）。旧bindingを取消後に同じ契約・対象を再登録した場合は新bindingIdと新資格。旧bindingに紐付く依頼・通知の対象側公開は再開しない。契約先/提供側の既存権限はそのまま。対象側の過去履歴再公開や契約間移送は今回対象外とする。
+
+### 確定・失効と既存管理操作
+
+- 既存の内部管理者 `factact_private.require_scoped_grant_approver(session,tenant)` を唯一の発行/取消authorityとして使用。通常の運用担当者、契約先/利用対象Portal Actor、Registry確認者には紐付け付与権限なし。既存`factact_setup_executor` NOLOGIN/NOBYPASSRLS、RLS tenant policy、限定SECURITY DEFINER/fixed search_path、既存ACL finalizationを流用。新Role/新管理基盤なし。本人確認全体の停止、Service Recipient自体の停止、契約版の停止は別。
+- `factact_private.setup_bind_contract_recipients(p_session text,p_tenant uuid,p_service uuid,p_contract uuid,p_bindings jsonb,p_reason text)` → jsonb（確定済みbindingId/recipientIdの配列）。strict rows [{bindingId:uuid,recipientId:uuid}] 1–200件、重複ID/recipient、不明field/NULLを拒否。明示の選択のみ・一括全件原子的確定。既存サービス利用対象追加と同じ画面で確定、新規対象の作成は既存`setup_attach_recipient`のtyped拡張またはexisting person registrationと同じトランザクションで必要な関係を追加する。service/contract/recipientの出所が違う場合は拒否、全件成功か全件失敗。新規UUIDは既存requestId作法でクライアント生成、同bindingId同一actor/payloadの再試行は同一結果・変更なし、不一致や失効済みIDはconflict。別IDの同一ACTIVE組合せは既存関係を勝手に上書きせずconflict/最新再取得。既存の管理者承認済み発行パターンと監査を踏襲。
+- 契約・サービス・対象・tenantの有効状態と型を実行時にDB確認。契約は同serviceの明示ID、status ACTIVE、終期未到来、対象はACTIVEのService Recipientかつ対応するPerson/Organization自体も有効。新契約版は現行の管理画面に既に存在する場合のみ将来開始分の紐付け準備を許可（契約版作成/更新機能自体は新設しない）。binding.effective_from=greatest(DB現在時刻,contract.effective_from)、effective_until=contract.effective_to。空期間拒否。新資格の発行は既存の有効契約/Portal channel判定を満たすときだけ（将来の招待送信や新channelスケジューラ不要）。実効化はDB時刻で判定、新しいジョブ不要。
+- `factact_private.setup_revoke_contract_recipient(p_session text,p_tenant uuid,p_service uuid,p_contract uuid,p_binding uuid,p_reason text)` → boolean。正しい所属のrowをlock、明示取消を記録。監査済み同じ取消再試行は状態不変、別scopeは拒否。更新可能列はstatus/revoked_by_operator_id/revoked_at/revocation_reasonだけ。期限到来による失効はstatusを書き換えるためのJob不要。有効期限・無効化を実効判定で即時反映。契約更新時に旧版の期間を書換えず、現行版管理の責任範囲を維持。終了した契約版の復活を通常操作として扱わず、新しい版を用いる。
+- 既存`factact_private.setup_admin_overview`を適応し選択契約のbinding状態（未設定/開始待ち/有効/失効/取消）、既存recipient候補を返す。表示はサービス・契約版・期間・利用対象名/型のみ。旧契約の利用対象を候補として提示し「新契約へ引き継ぐ」選択確認で上記同一発行関数を使う。旧資格の選択・操作範囲の明示確認は既存Portal管理UIを利用しIdentityを再利用する。取込時に契約所属を暗黙生成しない。既存内部サービス単位の対象登録・Registry/初期取込・Work/電話受付は従来の承認境界を維持し、未設定を原因に旧内部業務を一律停止しない。
+
+### 実効判定の共通関数・競合・新旧境界
+
+`factact_private.contract_recipient_is_effective(p_tenant uuid,p_service uuid,p_contract uuid,p_recipient uuid,p_binding uuid)` → boolean（qualified tupleが一致しない/NULLはfalse）。既存のcurrent_tenant_id、tenant/service ACTIVE、契約のstatus/期間（半開区間）、現在有効な契約版が一意（異なる版が重複すればfail-closed）、Service Recipient ACTIVE・Person/Organization ACTIVE、binding.status ACTIVE・半開有効期間を全てDB現在時刻で判定。契約側有効期間の短縮・停止等は次の判定から反映。bindingの確定期限を自動延長しない。呼出roleには必要最小の関数EXECUTE、テーブルSELECT/INSERT/UPDATE/DELETE直接権限をRuntime/Portalに与えない。内部helperはPUBLIC実行禁止、既存認証境界に応じて必要なexecutorのみ。既存roleへの限定column grantsとFORCE RLSを既存ACL finalizationに追加。
+
+書込は既存`lock_scoped_actor_authority`と`lock_service_request_context(tenant,service,contract)`の既存順序を維持し、管理発行/取消・Portal資格発行/取消・依頼作成/返信で同じrequest context lockを共有。契約/サービス/recipient/型別ownerを安定した順に行ロックし、bindingを同一txで読み直す。登録済み資格を使うread/list/notification/pushの各要求でDB実効判定、セッションへの権限snapshotだけで許可しない。競合/ロック後の不一致は拒否、部分更新なし。既存request context lockによるchannel/participant immutable key方式を適応。監査は既存audit_eventsに CONTRACT_RECIPIENT_BOUND / CONTRACT_RECIPIENT_REVOKED、actor、対象ID、契約/サービス/理由、時刻を保持。既存actor grantは内部権限の正本のまま、契約所属の正本ではない。新しい直接Person/Organization Recipient側資格、対応依頼及び3A業務Accountの新規契約scopeコマンドにはこの実効判定を必須とする（新規Person Recipient用Contact Point経路も同様）。既存Organization用Contact Point/既存内部Work等は既存認可を弱めず変更対象外経路まで一律に適用しない。既存Provider/Partnerの独立した契約参加資格、既存Portal受入、旧依頼は意味を変更しない。recipient側と合同の権限unionは禁止。契約先側または提供側が明示recipient付依頼を作成する場合もbinding必須。対象未指定の既存契約先側/提供側依頼の維持を妨げない。
+
+### 移行と差分受入（既存5ゲート内、別Gateなし）
+
+additive migration直後のbindingは0件。旧recipientは管理者選択候補として表示、未設定を明示。既存実顧客の契約関係を推定・自動backfillしない。合成fixtureに新しい関係のみ登録。Adminは既存対象選択→契約所属確定→対象側資格付与を一貫した画面ででき、再登録/再招待不要。既存顧客の対象側資格は初めて有効化するときにOwnerまたは認可済み管理者が確認（一括選択可）。新契約C2へのbinding発行前はC1の対象/資格でC2へアクセス拒否、C2 bindingだけでも拒否、C2資格付与後に初めて許可（本人同一、SMTP送信0、旧契約依頼は対象側非表示）。同一版・継続有効期間内の日常利用は再設定不要。期限境界/将来開始/契約停止/重複有効契約/対象停止/所属取消/再発行旧資格/他service・contract・tenant・recipient直接ID攻撃を既存AUTHテストへ追加。取消後直接URL・既存セッション・通知・Push対象なし。既存PARTNER/PROVIDER、内部業務及び旧依頼保持をREGRESSIONで確認。MODELに複合FKと履歴、ADMIN_CONTEXTに一括確定・引継ぎ・新資格の明示・未設定表示、SECURITYにRLS/ACL・競合を含める。Build/Scan/配備変更は既存Gateの必要差分以外実施禁止。
+
+この節は承認済みの契約単位利用対象とPortal権限分離を実装可能にする設計統括の補足。契約更新に伴う自動権限引継ぎは承認されていないため禁止する。契約自動更新・請求・契約版作成機能・一般公開・Hosted DBへのMigration適用は新たに承認しない。
+
 ## 5. 管理画面（サービス起点・必要な時だけ）
 
 1. サービス・契約先：サービスを選択/登録し契約先を指定、契約の有効性確認。現在のヘルプデスク初期契約RPCは原子的なサービス＋契約登録を維持し、他サービス型に無断転用しない。
