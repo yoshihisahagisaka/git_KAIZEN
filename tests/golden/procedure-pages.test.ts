@@ -20,7 +20,7 @@ const input=(requestId=randomUUID())=>({requestId,scopeKind:'SERVICE' as const,s
  sortOrder:10,reason:'SONIX準備で内容を承認'});
 const log=(id:string)=>db.admin.query('select event_type,metadata_json from factact.audit_events where aggregate_id=$1 order by occurred_at,id',[id]);
 
-beforeAll(async()=>{db=await testDatabase();store=new PgProcedurePageStore(db.runtime,{now:()=>at});
+beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});store=new PgProcedurePageStore(db.runtime,{now:()=>at});
  commands=new SupportCommands(new PgSupportUnitOfWork(db.runtime),{id:randomUUID,now:()=>at});},60_000);
 beforeEach(async()=>{
  await db.reset();

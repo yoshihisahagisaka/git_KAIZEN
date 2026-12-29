@@ -33,12 +33,16 @@ const tenantB='10000000-0000-4000-8000-000000000095';
 const actorB='20000000-0000-4000-8000-000000000096';
 const now='2026-11-09T00:00:00.000Z';
 const internal:Operator={id:ids.operator,tenantId:ids.tenant,displayName:'Internal',tenantName:'Development',roles:['ADMIN','OPERATOR','REVIEWER']};
-let db:Awaited<ReturnType<typeof testDatabase>>,server:Server,origin:string;
+let db:Awaited<ReturnType<typeof testDatabase>>,server:Server|undefined,origin:string;
+let closeDatabase:(()=>Promise<void>)|undefined;
 let commands:SupportCommands,workA:string,workB:string,grantId:string;
 
 test.use({timezoneId:'Asia/Tokyo'});
-test.beforeAll(async()=>{
-  db=await testDatabase();const port=await freePort();origin=`http://127.0.0.1:${port}`;
+// Each test owns the existing disposable database and HTTP server. Unfinished
+// reads from an earlier page must not race TRUNCATE on a shared fixture.
+test.beforeEach(async()=>{
+  db=await testDatabase();closeDatabase=db.close;
+  const port=await freePort();origin=`http://127.0.0.1:${port}`;
   const config:Config={nodeEnv:'test',port,origin,databaseUrl:'postgresql://test-only',
     oidcSessionDatabaseUrl:'postgresql://test-oidc',databaseSsl:false,
     issuer:'https://accounts.google.com',clientId:'test-only',clientSecret:'test-only',redirectUri:`${origin}/auth/callback`};
@@ -61,12 +65,14 @@ test.beforeAll(async()=>{
     new PgRegistryReviewReader(db.runtime));
   server=await new Promise<Server>(resolve=>{const s=app.listen(port,'127.0.0.1',()=>resolve(s));});
 });
-test.afterAll(async()=>{
-  if(server)await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
-  await db?.close();
+test.afterEach(async()=>{
+  const currentServer=server,close=closeDatabase;
+  server=undefined;closeDatabase=undefined;
+  try{
+    if(currentServer)await new Promise<void>((resolve,reject)=>currentServer.close(error=>error?reject(error):resolve()));
+  }finally{await close?.();}
 });
 test.beforeEach(async()=>{
-  await db.reset();
   await db.admin.query("insert into factact.organizations(id,tenant_id,name,status) values($1,$2,'Customer B confidential','ACTIVE')",[companyB,ids.tenant]);
   await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'external-ui@example.invalid','External reader','ACTIVE')",[scopedActor,ids.tenant]);
   // Even all three legacy Roles do not turn the SCOPED Actor into INTERNAL_V1.
@@ -151,7 +157,7 @@ test('SUPPORT-only actor sees no directory context and never requests REGISTRY A
   await login(page);
   await page.locator('.scoped-work-button').click();
   await expect(page.getByRole('region',{name:'選択した対応の詳細'})).toContainText('田中 一郎');
-  await expect(page.getByRole('region',{name:'受益企業の登録情報'})).toHaveCount(0);
+  await expect(page.locator('section[aria-label="受益企業の登録情報"]')).toHaveCount(0);
   expect(requested.filter(path=>path.startsWith('/api/scoped/registry/'))).toEqual([]);
 });
 
@@ -163,6 +169,7 @@ test('separate REGISTRY READ reveals only confirmed beneficiary A people, with n
   await grantRegistryA();
   await login(page);
   await page.locator('.scoped-work-button').click();
+  await page.getByText('顧客情報・連絡先',{exact:true}).click();
   const directory=page.getByRole('region',{name:'受益企業の登録情報'});
   await expect(directory).toBeVisible();
   await expect(directory).toContainText('田中 一郎');
@@ -180,6 +187,7 @@ test('one Registry 保存 creates pending Change without mutating Person or open
   page.on('request',req=>requested.push(new URL(req.url()).pathname));
   await login(page);
   await page.locator('.scoped-work-button').click();
+  await page.getByText('顧客情報・連絡先',{exact:true}).click();
   const directory=page.getByRole('region',{name:'受益企業の登録情報'});
   await expect(directory).toContainText('田中 一郎');
   await directory.getByRole('button',{name:'編集'}).click();
@@ -207,6 +215,7 @@ test('revocation after opening the Registry edit form fails closed at 保存',as
   const registryGrant=await grantRegistryA(['READ','UPDATE']);
   await login(page);
   await page.locator('.scoped-work-button').click();
+  await page.getByText('顧客情報・連絡先',{exact:true}).click();
   const directory=page.getByRole('region',{name:'受益企業の登録情報'});
   await directory.getByRole('button',{name:'編集'}).click();
   const form=directory.getByRole('form',{name:'表示名の変更依頼'});
@@ -225,6 +234,7 @@ test('revoking REGISTRY READ removes previously visible directory while keeping 
   const registryGrant=await grantRegistryA();
   await login(page);
   await page.locator('.scoped-work-button').click();
+  await page.getByText('顧客情報・連絡先',{exact:true}).click();
   await expect(page.getByRole('region',{name:'受益企業の登録情報'})).toContainText('田中 一郎');
   await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',
     revoked_at=$2,revoked_by_operator_id=$3,revocation_reason='Browser registry revoke'
@@ -233,7 +243,7 @@ test('revoking REGISTRY READ removes previously visible directory while keeping 
   await expect(page.locator('.scoped-work-button')).toHaveCount(1);
   await page.locator('.scoped-work-button').click();
   await expect(page.getByRole('region',{name:'選択した対応の詳細'})).toContainText('田中 一郎');
-  await expect(page.getByRole('region',{name:'受益企業の登録情報'})).toHaveCount(0);
+  await expect(page.locator('section[aria-label="受益企業の登録情報"]')).toHaveCount(0);
   expect((await page.request.get(`${origin}/api/scoped/registry/organizations/${ids.organization}/people?serviceId=${ids.service}`)).status()).toBe(404);
 });
 
@@ -302,8 +312,10 @@ test('revoked UPDATE/READ grant denies an open form and removes the Work after r
   await form.getByLabel('対応内容').fill('Should not be persisted');
   await form.getByLabel('次回確認予定').fill('2026-11-12T15:00');
   await form.getByRole('button',{name:'対応を記録'}).click();
-  await expect(page.getByRole('alert')).toContainText('記録できませんでした');
-  await page.getByRole('button',{name:'最新情報を確認'}).click();
+  const writeError=page.getByRole('region',{name:'選択した対応の詳細'})
+    .getByRole('alert').filter({hasText:'記録できませんでした'});
+  await expect(writeError).toBeVisible();
+  await writeError.getByRole('button',{name:'最新情報を確認'}).click();
   await expect(page.getByText('現在、閲覧できる対応はありません。')).toBeVisible();
   await expect(form).toHaveCount(0);
   expect((await page.request.get(`${origin}/api/scoped/support-work/${workA}`)).status()).toBe(404);
@@ -346,7 +358,8 @@ test('independent Registry reviewer confirms Person correction in one click with
     where id=$2`,[ids.operator,grantId]);
   await login(page);
   await expect(page.locator('.scoped-work-button')).toHaveCount(0);
-  const review=page.getByRole('region',{name:'Registry確認待ち'});
+  await page.getByRole('button',{name:'顧客情報の変更申請',exact:true}).click();
+  const review=page.getByRole('region',{name:'顧客情報の変更申請'});
   await review.getByRole('button',{name:'確認する'}).click();
   await expect(review).toContainText('田中 一郎');
   await expect(review).toContainText('田中 太郎');
@@ -369,7 +382,8 @@ test('revoked reviewer cannot confirm an already displayed proposal and sees ref
   const {changeId}=await pendingRegistryChange();
   const reviewGrant=await grantRegistryA(['REVIEW','APPROVE']);
   await login(page);
-  const review=page.getByRole('region',{name:'Registry確認待ち'});
+  await page.getByRole('button',{name:'顧客情報の変更申請',exact:true}).click();
+  const review=page.getByRole('region',{name:'顧客情報の変更申請'});
   await review.getByRole('button',{name:'確認する'}).click();
   await expect(review).toContainText('田中 太郎');
   await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',
@@ -386,7 +400,8 @@ test('REVIEW-only user can return with a real reason and does not update Person'
   const {changeId}=await pendingRegistryChange();
   await grantRegistryA(['REVIEW']);
   await login(page);
-  const review=page.getByRole('region',{name:'Registry確認待ち'});
+  await page.getByRole('button',{name:'顧客情報の変更申請',exact:true}).click();
+  const review=page.getByRole('region',{name:'顧客情報の変更申請'});
   await review.getByRole('button',{name:'確認する'}).click();
   await expect(review).toContainText('田中 太郎');
   await expect(review.getByRole('button',{name:'確認して確定'})).toHaveCount(0);
@@ -418,6 +433,7 @@ test('proposer sees own returned reason and can submit a fresh correction withou
     initial.changeId,'旧表記と新表記を確認してください');
   await login(page);
   await page.locator('.scoped-work-button').first().click();
+  await page.getByText('顧客情報・連絡先',{exact:true}).click();
   const directory=page.getByRole('region',{name:'受益企業の登録情報'});
   await expect(directory).toContainText('前回の変更依頼：差し戻し');
   await expect(directory).toContainText('旧表記と新表記を確認してください');
@@ -448,6 +464,7 @@ test('SONIX P0-A3: SCOPED operator can explicitly receive a new, unlisted caller
    '2026-11-01T00:00:00.000Z',ids.operator,
  ]);
  await login(page);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const form=page.getByRole('region',{name:'問い合わせ受付'});
  await expect(page.getByRole('region',{name:'受付サービスコンテキスト'})).toBeVisible();
  await form.getByRole('button',{name:'問い合わせを受付'}).click();
@@ -483,6 +500,7 @@ test('SONIX P0-A4: human selects beneficiary; Work stays unreadable until indepe
   ['CREATE','UPDATE'],'2026-11-01T00:00:00.000Z',ids.operator,
  ]);
  await login(page);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const intake=page.getByRole('region',{name:'問い合わせ受付'});
  await expect(page.getByRole('region',{name:'受付サービスコンテキスト'})).toBeVisible();
  await intake.getByRole('button',{name:'問い合わせを受付'}).click();
@@ -513,6 +531,7 @@ test('SONIX P0-A4: human selects beneficiary; Work stays unreadable until indepe
  expect(results).toEqual([{reliability:'UNVERIFIED'}]);
  // The same Actor is still not authorized to see the Work: CREATE+UPDATE
  // does not imply READ on any customer.
+ await page.getByRole('button',{name:'対応一覧',exact:true}).click();
  await expect(page.getByRole('region',{name:'許可された対応一覧'})).not.toContainText('P0-A4受付者');
  await db.admin.query(`insert into factact.scoped_actor_grants
   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,
@@ -543,6 +562,7 @@ test('SONIX P0-A5: service-first existing company and Person intake reuses Regis
  }
  const before=(await db.admin.query('select count(*)::int n from factact.people')).rows[0].n;
  await login(page);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const intake=page.getByRole('region',{name:'問い合わせ受付'});
  await expect(page.getByRole('region',{name:'受付サービスコンテキスト'})).toBeVisible();
  await intake.getByRole('button',{name:'問い合わせを受付'}).click();
@@ -590,6 +610,7 @@ test('READ-only service context does not show new reception',async({page})=>{
  await login(page);
  await expect.poll(()=>seen.includes(ids.service)).toBe(true);
  await expect(page.getByRole('region',{name:'受付サービスコンテキスト'})).toContainText('情シスKAIZEN');
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  await expect(page.getByRole('button',{name:'問い合わせを受付'})).toHaveCount(0);
  await expect(page.locator('.scoped-work-button')).toHaveCount(1);
 });
@@ -609,6 +630,7 @@ test('SONIX P0-A6: new Person in existing company uses common reception',async({
  }
  const before=(await db.admin.query('select count(*)::int n from factact.people')).rows[0].n;
  await login(page);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const intake=page.getByRole('region',{name:'問い合わせ受付'});
  await expect(page.getByRole('region',{name:'受付サービスコンテキスト'})).toBeVisible();
  await intake.getByRole('button',{name:'問い合わせを受付'}).click();
@@ -644,6 +666,7 @@ test('SONIX pending reception survives reload and starts same Event',async({page
    '2026-11-01T00:00:00.000Z',ids.operator,
  ]);
  await login(page);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const form=page.getByRole('region',{name:'問い合わせ受付'});
  await form.getByRole('button',{name:'問い合わせを受付'}).click();
  await form.getByLabel('新しい所属・企業名').fill('保留企業');
@@ -657,6 +680,7 @@ test('SONIX pending reception survives reload and starts same Event',async({page
  const eventId=events[0].id;
  expect((await db.admin.query('select count(*)::int n from factact.work where support_event_id=$1',[eventId])).rows).toEqual([{n:0}]);
  await page.reload();
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const held=page.getByRole('region',{name:'保留中の受付'});
  await expect(held).toContainText('保留担当者');
  await expect(held).toContainText('折り返しの相談');
@@ -706,6 +730,7 @@ test('initial import select all applies only to the current review page, support
    items:list.map(item),nextCursor:q.get('mode')==='REVIEW'&&!more?first[1]:null}}});
  });
  await login(page);
+ await page.getByRole('button',{name:'顧客情報',exact:true}).click();
  const queue=page.getByRole('region',{name:'初期情報の確認待ち'});
  await queue.getByRole('button',{name:'確認する',exact:true}).click();
  const all=queue.getByRole('checkbox',{name:'すべて選択（表示中の確認待ち）'});
@@ -725,6 +750,124 @@ test('initial import select all applies only to the current review page, support
  await queue.getByRole('button',{name:'次へ',exact:true}).click();
  await expect(rows).toHaveCount(1);
  await expect(all).not.toBeChecked();await expect(rows.first()).not.toBeChecked();
+});
+
+test('individual company registration uses existing independent confirmation and selected service',async({page,browser})=>{
+ const reviewer=randomUUID(),reviewToken='synthetic-manual-'+randomUUID();
+ await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status) values($1,$2,'manual-reviewer@example.invalid','Manual reviewer','ACTIVE')",[reviewer,ids.tenant]);
+ const issuer='https://seed.example.invalid',subject='manual-reviewer-'+reviewer;
+ await db.admin.query(`insert into factact_private.operator_identities(issuer,subject,tenant_id,operator_id,is_login_default)
+  values($1,$2,$3,$4,true)`,[issuer,subject,ids.tenant,reviewer]);
+ await new PgIdentityStore(db.runtime,db.oidc).createVerifiedSession(tokenHash(reviewToken),
+  {tenantId:ids.tenant,operatorId:reviewer},'synthetic-manual-csrf',{issuer,subject});
+ for(const [actor,kind,ops] of [
+  [scopedActor,'SUPPORT',['CREATE','READ','UPDATE']],
+  [scopedActor,'REGISTRY',['READ','CREATE']],
+  [reviewer,'SUPPORT',['READ']],
+  [reviewer,'REGISTRY',['READ','REVIEW','APPROVE']],
+ ] as const){
+  await db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE',$6,$7,'2026-11-01T00:00:00Z',$8)`,[randomUUID(),ids.tenant,actor,ids.service,ids.contract,kind,ops,ids.operator]);
+ }
+ const company='合成企業 "A", 個別登録';
+ page.on('dialog',d=>void d.accept());
+ await login(page);
+ await page.getByRole('button',{name:'顧客情報',exact:true}).click();
+ const entry=page.getByRole('region',{name:'初期情報インポート'});
+ await entry.getByRole('button',{name:'会員企業登録・CSV取込',exact:true}).click();
+ await entry.getByLabel('企業名',{exact:true}).fill(company);
+ await entry.getByLabel('電話番号（任意）',{exact:true}).fill('03-0000-0001');
+ await entry.getByRole('button',{name:'入力した企業を照合'}).click();
+ await expect(entry.getByText('確認対象 1 行 / 入力エラー 0 行')).toBeVisible();
+ await expect(entry.getByText(company,{exact:true})).toBeVisible();
+ await entry.getByLabel('2 行の確認').selectOption('NEW');
+ await entry.getByLabel('新規と判断する理由').fill('合成会員資料と照合');
+ await entry.getByLabel('電話番号も未確認情報として追加').check();
+ await entry.getByLabel('取込元資料名').fill('合成個別登録用資料');
+ await entry.getByRole('button',{name:'表示中の 1 件を登録申請'}).click();
+ await expect(entry.getByText('申請を受け付けました。申請履歴で状態を確認してください。')).toBeVisible();
+ expect((await db.admin.query('select id from factact.organizations where name=$1',[company])).rows).toEqual([]);
+ const reviewContext=await browser.newContext();
+ try{
+  await reviewContext.addCookies([{name:'factact_session',value:reviewToken,url:origin,httpOnly:true}]);
+  const review=await reviewContext.newPage();review.on('dialog',d=>void d.accept());await review.goto(origin);
+  await review.getByRole('button',{name:'顧客情報',exact:true}).click();
+  const queue=review.getByRole('region',{name:'初期情報の確認待ち'});
+  await queue.getByRole('button',{name:'確認する',exact:true}).click();
+  await queue.getByRole('checkbox',{name:'すべて選択（表示中の確認待ち）'}).check();
+  await queue.getByLabel('選択した全件の採用・提供先確認の根拠').fill('合成資料により独立確認');
+  await queue.getByRole('button',{name:'選択した 1 件を一括確定'}).click();
+  await expect(queue.getByText('1 件を確定しました。')).toBeVisible();
+ }finally{await reviewContext.close();}
+ const recipients=(await db.admin.query(`select r.service_id,r.recipient_type from factact.service_recipients r
+  join factact.organizations o on o.tenant_id=r.tenant_id and o.id=r.recipient_organization_id where o.name=$1`,[company])).rows;
+ expect(recipients).toEqual([{service_id:ids.service,recipient_type:'ORGANIZATION'}]);
+ await page.reload();
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
+ const lookup=page.getByRole('region',{name:'顧客検索と問い合わせ履歴'});
+ await lookup.getByLabel('企業名（あいまい検索）').fill(company);
+ await lookup.getByRole('button',{name:'顧客検索',exact:true}).click();
+ await expect(lookup.getByRole('button',{name:company+' — 企業名一致'})).toBeVisible();
+});
+
+test('own received Work without beneficiary survives reload and is resumed without duplicate evaluation',async({page})=>{
+ for(const [kind,ops] of [['SUPPORT',['CREATE','READ','UPDATE']],['REGISTRY',['READ']]] as const){
+  await db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE',$6,$7,'2026-11-01T00:00:00Z',$8)`,[randomUUID(),ids.tenant,scopedActor,ids.service,ids.contract,kind,ops,ids.operator]);
+ }
+ await login(page);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
+ const form=page.getByRole('region',{name:'問い合わせ受付'});
+ await form.getByRole('button',{name:'問い合わせを受付'}).click();
+ await form.getByLabel('新しい所属・企業名').fill('合成再開企業');
+ await form.getByLabel('問い合わせ者名').fill('再開担当者');
+ await form.getByLabel('問い合わせ内容').fill('VPN接続を確認');
+ await form.getByRole('button',{name:'受付して対応を開始'}).click();
+ await expect(form.getByRole('status')).toContainText('受付記録を作成しました。');
+ const events=(await db.admin.query('select id from factact.support_events where created_by_operator_id=$1',[scopedActor])).rows;
+ expect(events).toHaveLength(1);const eventId=events[0].id;
+ const works=(await db.admin.query('select id from factact.work where support_event_id=$1',[eventId])).rows;
+ expect(works).toHaveLength(1);
+ const originalEval=(await db.admin.query('select id from factact.requirement_evaluations where support_event_id=$1',[eventId])).rows;
+ expect(originalEval).toHaveLength(1);
+ const reader=new PgScopedAccessReader(db.runtime,{now:()=>now});
+ const other=randomUUID();
+ await db.admin.query("insert into factact.operators(id,tenant_id,email,display_name,status,read_authority_mode) values($1,$2,'other-reception@example.invalid','Other reception','ACTIVE','SCOPED')",[other,ids.tenant]);
+ await db.admin.query(`insert into factact.scoped_actor_grants
+  (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+  values($1,$2,$3,$4,$5,'SERVICE','SUPPORT',array['CREATE','UPDATE'],'2026-11-01T00:00:00Z',$6)`,[randomUUID(),ids.tenant,other,ids.service,ids.contract,ids.operator]);
+ expect((await reader.scopedPendingReceipts(ids.tenant,other,ids.service,20,null)).items).toEqual([]);
+ const own=(await reader.scopedPendingReceipts(ids.tenant,scopedActor,ids.service,20,null)).items;
+ expect(own).toEqual([expect.objectContaining({eventId,workId:works[0].id,canStart:true})]);
+ await page.reload();
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
+ const held=page.getByRole('region',{name:'保留中の受付'});
+ await expect(held).toContainText('合成再開企業');
+ await expect(held.getByRole('button',{name:'支援対象を確認',exact:true})).toHaveCount(1);
+ await held.getByRole('button',{name:'支援対象を確認',exact:true}).click();
+ const target=form.getByRole('region',{name:'支援対象企業を確認'});
+ await target.getByLabel('実際の支援対象企業').selectOption({index:1});
+ await target.getByLabel('確認した内容・理由').fill('合成動作確認用の支援対象と確認');
+ await target.getByLabel('上記の企業が今回の支援対象であると確認しました（会員資格の確認ではありません）').check();
+ await target.getByRole('button',{name:'支援対象の確認を記録'}).click();
+ await expect(target.getByText(/支援対象企業の確認記録を保存しました/)).toBeVisible();
+ await form.getByRole('button',{name:'対応を開く',exact:true}).click();
+ const detail=page.getByRole('region',{name:'選択した対応の詳細'});
+ await expect(detail.getByRole('heading',{name:'再開担当者さんからの問い合わせ',exact:true})).toBeVisible();
+ await detail.getByRole('button',{name:'問い合わせ履歴に戻る'}).click();
+ await expect(held.getByText('保留・支援対象未確認の受付はありません。')).toBeVisible();
+ await expect(held.getByRole('button',{name:'支援対象を確認',exact:true})).toHaveCount(0);
+ expect((await db.admin.query('select id from factact.support_events where created_by_operator_id=$1',[scopedActor])).rows).toEqual(events);
+ expect((await db.admin.query('select id from factact.work where support_event_id=$1',[eventId])).rows).toEqual(works);
+ expect((await db.admin.query('select id from factact.requirement_evaluations where support_event_id=$1',[eventId])).rows).toEqual(originalEval);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
+ const lookup=page.getByRole('region',{name:'顧客検索と問い合わせ履歴'});
+ await lookup.getByLabel('企業名（あいまい検索）').fill('合成再開企業');
+ await lookup.getByRole('button',{name:'顧客検索',exact:true}).click();
+ await lookup.getByRole('button',{name:/合成再開企業.*企業名一致/}).click();
+ await expect(lookup.getByRole('button',{name:/再開担当者さんからの問い合わせ/})).toBeVisible();
 });
 
 test('A4 real synthetic CSV to independent registration, CTI lookup, support history and Web receipt',async({page,browser})=>{
@@ -750,8 +893,9 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  const baseline=await db.admin.query('select id,status from factact.work order by id');
  page.on('dialog',d=>void d.accept());
  await login(page);
+ await page.getByRole('button',{name:'顧客情報',exact:true}).click();
  const entry=page.getByRole('region',{name:'初期情報インポート'});
- await entry.getByRole('button',{name:'初期情報インポート',exact:true}).click();
+ await entry.getByRole('button',{name:'会員企業登録・CSV取込',exact:true}).click();
  await entry.getByLabel('取込ファイル').setInputFiles(fileURLToPath(new URL('../fixtures/initial-import/organizations.csv',import.meta.url)));
  await expect(entry.getByText('確認対象 4 行 / 入力エラー 0 行')).toBeVisible();
  await entry.getByRole('button',{name:'表示中の企業を既存顧客と照合'}).click();
@@ -777,6 +921,7 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
   const review=await reviewContext.newPage();
   review.on('dialog',d=>void d.accept());
   await review.goto(origin);
+  await review.getByRole('button',{name:'顧客情報',exact:true}).click();
   const queue=review.getByRole('region',{name:'初期情報の確認待ち'});
   await queue.getByRole('button',{name:'確認する',exact:true}).click();
   await expect(queue.getByRole('checkbox',{name:'内容を確認して一括確定の対象にする'})).toHaveCount(2);
@@ -793,6 +938,7 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  expect((await db.admin.query('select id,status from factact.work order by id')).rows).toEqual(baseline.rows);
  // Same browser session, simulated MOT/TEL URL expansion. Opening is read-only.
  await page.goto(origin+'/support/cti?tel=03-0000-0000');
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const lookup=page.getByRole('region',{name:'顧客検索と問い合わせ履歴'});
  await expect(page.getByRole('region',{name:'電話着信'})).toContainText('0300000000');
  await expect(page).toHaveURL(origin+'/support/cti');
@@ -804,6 +950,7 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  await lookup.getByRole('button',{name:'新規対応',exact:true}).click();
  await expect(page.locator('section[aria-label="Web問い合わせ受付"]')).toHaveCount(0);
  await expect(page.locator('section[aria-label="問い合わせ受付"]')).toHaveCount(1);
+ await page.getByRole('button',{name:'受付・保留',exact:true}).click();
  const intake=page.getByRole('region',{name:'問い合わせ受付'});
  const existing=intake.getByRole('region',{name:'登録済み問い合わせ者の受付'});
  await expect(existing.getByLabel('所属・企業')).toHaveValue(org.id);
@@ -837,6 +984,7 @@ test('A4 real synthetic CSV to independent registration, CTI lookup, support his
  try{
   const webPage=await webContext.newPage();
   await webPage.goto(origin);
+  await webPage.getByRole('button',{name:'受付・保留',exact:true}).click();
   const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
   try{await expect(web).toHaveCount(1);}catch(error){
    // Structural diagnostics only; no caller data, cookies, or raw source text.
@@ -884,6 +1032,7 @@ test('B2b-2 standalone Contact Point management adds two numbers without a Work 
  const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
  page.on('dialog',d=>void d.accept());
  await login(page);
+ await page.getByRole('button',{name:'顧客情報',exact:true}).click();
  const management=page.locator('section[aria-label="顧客企業の連絡先管理"]');
  await expect(management).toHaveCount(1);
  await management.getByRole('button',{name:'連絡先管理を開く'}).click();
@@ -903,6 +1052,7 @@ test('B2b-2 standalone Contact Point management adds two numbers without a Work 
  try{
   await context.addCookies([{name:'factact_session',value:token,url:origin,httpOnly:true}]);
   const review=await context.newPage();review.on('dialog',d=>void d.accept());await review.goto(origin);
+  await review.getByRole('button',{name:'顧客情報',exact:true}).click();
   const m=review.locator('section[aria-label="顧客企業の連絡先管理"]');
   await m.getByRole('button',{name:'連絡先管理を開く'}).click();
   await m.getByRole('button',{name:/Example株式会社/}).click();
@@ -928,6 +1078,7 @@ test('B3b creates a new affiliated Person through independent review and selects
  await grantRegistryA(['READ','CREATE']);await grantRegistryA(['READ','REVIEW','APPROVE'],reviewer);
  const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
  page.on('dialog',d=>void d.accept());await login(page);
+ await page.getByRole('button',{name:'顧客情報',exact:true}).click();
  const management=page.locator('section[aria-label="顧客企業の連絡先管理"]');
  await management.getByRole('button',{name:'連絡先管理を開く'}).click();
  await management.getByRole('button',{name:/Example株式会社/}).click();
@@ -946,6 +1097,7 @@ test('B3b creates a new affiliated Person through independent review and selects
  try{
   await context.addCookies([{name:'factact_session',value:token,url:origin,httpOnly:true}]);
   const review=await context.newPage();review.on('dialog',d=>void d.accept());await review.goto(origin);
+  await review.getByRole('button',{name:'顧客情報',exact:true}).click();
   const m=review.locator('section[aria-label="顧客企業の連絡先管理"]');
   await m.getByRole('button',{name:'連絡先管理を開く'}).click();
   await m.getByRole('button',{name:/Example株式会社/}).click();
@@ -982,6 +1134,7 @@ test('B4b update-only actor retires an existing number through independent revie
   values($1,$2,$3,'03-0000-0000','0300000000','synthetic',now()-interval '1 day','UNVERIFIED')`,[contact,ids.tenant,ids.organization]);
  const baseline=(await db.admin.query('select id,status from factact.work order by id')).rows;
  page.on('dialog',d=>void d.accept());await login(page);
+ await page.getByRole('button',{name:'顧客情報',exact:true}).click();
  const management=page.locator('section[aria-label="顧客企業の連絡先管理"]');
  await management.getByRole('button',{name:'連絡先管理を開く'}).click();
  await management.getByRole('button',{name:/Example株式会社/}).click();
@@ -1001,6 +1154,7 @@ test('B4b update-only actor retires an existing number through independent revie
  try{
   await context.addCookies([{name:'factact_session',value:token,url:origin,httpOnly:true}]);
   const review=await context.newPage();review.on('dialog',d=>void d.accept());await review.goto(origin);
+  await review.getByRole('button',{name:'顧客情報',exact:true}).click();
   const m=review.locator('section[aria-label="顧客企業の連絡先管理"]');
   await m.getByRole('button',{name:'連絡先管理を開く'}).click();
   await m.getByRole('button',{name:/Example株式会社/}).click();
@@ -1151,6 +1305,7 @@ test('B6 imported company, two registered people, shared and corrected phones, C
   const webContext=await browser.newContext({storageState:await page.context().storageState()});
   try{
    const webPage=await webContext.newPage();webPage.on('dialog',d=>void d.accept());await webPage.goto(origin);
+   await webPage.getByRole('button',{name:'実績出力',exact:true}).click();
    const exportPanel=webPage.locator('section[aria-label="問い合わせ対応実績のExcel出力"]');
    await exportPanel.getByRole('button',{name:'出力条件を指定'}).click();
    await exportPanel.getByLabel('受付日（開始）').fill('2026-11-09');
@@ -1167,6 +1322,7 @@ test('B6 imported company, two registered people, shared and corrected phones, C
    }
    expect(reportSheet).toContain('B6着信の合成PC相談');
    expect(reportSheet).toContain('09000000012');expect(reportSheet).toContain('問い合わせ分類（受付担当者）');
+   await webPage.getByRole('button',{name:'受付・保留',exact:true}).click();
    const web=webPage.locator('section[aria-label="Web問い合わせ受付"]');
    const row=web.getByRole('listitem').filter({hasText:'B6 Web合成相談'});
    await expect(row).toHaveCount(1);await row.getByRole('button',{name:'顧客照合へ'}).click();

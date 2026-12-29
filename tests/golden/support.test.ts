@@ -22,7 +22,7 @@ const clock={id:randomUUID,now:()=> '2026-10-01T09:00:00.000Z'};
 const resolution={mode:'GUIDANCE_ONLY' as const,diagnosticEvidence:'デモ: 契約窓口の利用対象確認と本人のエラー表示を照合',rationale:'利用対象の根拠が得られたため、既知の接続手順を案内する',actionSummary:'接続手順の確認方法を案内した。設定変更は行っていない'};
 const notes:import('../../packages/domain/src/support.js').SupportNotes={checks:'本人は今朝から接続不可と申告。利用対象は未確認。',action:'RESTART_GUIDANCE',actionDetails:'本人に再起動を案内し、実施したとの回答。',result:'CONNECTED',resultSource:'CALLER',resultDetails:'本人は再接続できたと回答。',exceptionReason:''};
 const recordInput=(kind:'DRAFT'|'COMPLETION'|'CORRECTION',expectedRevision=0)=>({requestId:randomUUID(),expectedRevision,kind,notes:{...notes},correctionReason:kind==='CORRECTION'?'確認時刻を訂正':''});
-beforeAll(async()=>{db=await testDatabase();const su=new PgSupportUnitOfWork(db.runtime),ju=new PgJoinUnitOfWork(db.runtime);s=new SupportCommands(su,clock);q=new SupportQueries(su,clock);j=new JoinCommands(ju,clock);jq=new JoinQueries(ju);});
+beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});const su=new PgSupportUnitOfWork(db.runtime),ju=new PgJoinUnitOfWork(db.runtime);s=new SupportCommands(su,clock);q=new SupportQueries(su,clock);j=new JoinCommands(ju,clock);jq=new JoinQueries(ju);});
 beforeEach(async()=>{await db.reset();await verifyExistingDevice(db.admin,ids.device,'PC-0073');});afterAll(async()=>db?.close());
 const intake=()=>s.createEvent(a,{requestId:randomUUID(),personId:ids.person,serviceId:ids.service,symptom:'会社PCでVPNにつながりません'});
 it('SUPPORT common intake: unlisted company first-time caller is registered and receives normal Work',async()=>{

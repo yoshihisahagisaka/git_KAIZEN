@@ -35,7 +35,7 @@ const propose=(token:string,body:object,id=workId)=>post(token,'/scoped/support-
 const review=(token:string,id:string,body:object)=>post(token,'/scoped/knowledge/'+id+'/review',body);
 const draft=()=>({requestId:randomUUID(),sourceRecordId:recordId,title:'接続確認の知識',content:'【確認方法】\n接続状態を確認する。'});
 beforeAll(async()=>{
- db=await testDatabase();identity=new PgIdentityStore(db.runtime,db.oidc);reader=new PgScopedAccessReader(db.runtime,{now:()=>at});
+ db=await testDatabase({migrationAsNonSuperuser:true});identity=new PgIdentityStore(db.runtime,db.oidc);reader=new PgScopedAccessReader(db.runtime,{now:()=>at});
  const uow=new PgSupportUnitOfWork(db.runtime);commands=new SupportCommands(uow,{id:randomUUID,now:()=>at});
  scoped=new SupportCommands(uow,{id:randomUUID,now:()=>at},reader);
  app=createApp(config,identity,{authorizationUrl:()=>'',verifyCallback:async()=>({issuer,subject:'unused'})},pino({level:'silent'}),undefined,{commands:scoped,queries:new SupportQueries(uow)},undefined,reader);

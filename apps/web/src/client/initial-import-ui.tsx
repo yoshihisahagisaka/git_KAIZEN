@@ -1,6 +1,6 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,ApiError} from './api.js';
-import {previewCustomerImport,type CustomerImportPreview} from '../../../../packages/application/src/customer-import-preview.js';
+import {previewCustomerImport,CUSTOMER_IMPORT_HEADERS,type CustomerImportPreview} from '../../../../packages/application/src/customer-import-preview.js';
 import {previewPersonImport,type PersonImportPreview} from '../../../../packages/application/src/person-import-preview.js';
 import {buildInitialImportPlan,type ImportChoice} from '../../../../packages/application/src/initial-import-plan.js';
 import type {InitialImportQueuePage,InitialImportProposalRow} from '../../../../packages/application/src/initial-import-contract.js';
@@ -27,7 +27,7 @@ export function InitialImportEntry({csrf,serviceId}:{csrf:string;serviceId:strin
  },[base,csrf]);
  if(!permission?.canPropose&&!permission?.canReview)return null;
  return <section className="card" aria-label="初期情報インポート">
-  {permission.canPropose&&<><button type="button" className="secondary" onClick={()=>{if(!open||window.confirm('取込画面を閉じますか？未送信の入力や結果不明の申請は失われます。送信済みの申請は申請履歴で確認できます。'))setOpen(!open);}}>{open?'初期情報インポートを閉じる':'初期情報インポート'}</button>
+  {permission.canPropose&&<><button type="button" className="secondary" onClick={()=>{if(!open||window.confirm('取込画面を閉じますか？未送信の入力や結果不明の申請は失われます。送信済みの申請は申請履歴で確認できます。'))setOpen(!open);}}>{open?'会員企業登録・CSV取込を閉じる':'会員企業登録・CSV取込'}</button>
    {open&&<InitialImportPreviewPanel csrf={csrf} base={base} onSubmitted={()=>setQueueRevision(v=>v+1)}/>}
    <InitialImportQueue csrf={csrf} base={base} mode="OWN" revision={queueRevision}/>
   </>}
@@ -37,6 +37,7 @@ export function InitialImportEntry({csrf,serviceId}:{csrf:string;serviceId:strin
 
 function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:string;onSubmitted:()=>void}){
  const [kind,setKind]=useState<'ORGANIZATION'|'PERSON'>('ORGANIZATION');
+ const [manualCompany,setManualCompany]=useState(''),[manualPhone,setManualPhone]=useState('');
  const [preview,setPreview]=useState<Preview|null>(null),[page,setPage]=useState(0);
  const [matches,setMatches]=useState<Match[]|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const [reviewMatches,setReviewMatches]=useState<Record<number,Match>>({}),[choices,setChoices]=useState<Record<number,ImportChoice>>({});
@@ -52,6 +53,7 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
   pending.current=null;setSourceLabel('');setPhoneChoices({});setSubmitted({});setNotice('');
   revision.current++;setPreview(null);setMatches(null);setReviewMatches({});setChoices({});setPage(0);setError('');setBusy(false);
   if(input.current)input.current.value='';
+  setManualCompany('');setManualPhone('');
  }
  async function read(file:File|undefined){
   if(inFlight.current||retryPending)return;
@@ -69,9 +71,18 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
  }
  const valid=preview?.result.ok?preview.result:null;
  const rows=valid?.rows.slice(page*PAGE,(page+1)*PAGE)??[];
- async function lookup(){
-  if(busy||retryPending||preview?.kind!=='ORGANIZATION'||!preview.result.ok)return;
-  const selected=preview.result.rows.slice(page*PAGE,(page+1)*PAGE);
+ // Manual registration is a one-row input to the same preview/matching/approval pipeline.
+ async function manual(event:FormEvent<HTMLFormElement>){
+  event.preventDefault();
+  if(busy||inFlight.current||retryPending||kind!=='ORGANIZATION'||!manualCompany.trim())return;
+  const quote=(v:string)=>'"'+v.replaceAll('"','""')+'"';
+  const next:Preview={kind:'ORGANIZATION',result:previewCustomerImport(CUSTOMER_IMPORT_HEADERS.join(',')+'\n'+[manualCompany,manualPhone].map(quote).join(',')+'\n')};
+  clear();setPreview(next);
+  if(next.result.ok&&next.result.rows.length===1&&!next.result.errors.length)await lookup(next,0);
+ }
+ async function lookup(target:Preview|null=preview,targetPage=page){
+  if(busy||retryPending||target?.kind!=='ORGANIZATION'||!target.result.ok)return;
+  const selected=target.result.rows.slice(targetPage*PAGE,(targetPage+1)*PAGE);
   if(!selected.length)return;
   const token=++revision.current;setBusy(true);setMatches(null);setError('');
   try{
@@ -115,11 +126,18 @@ function InitialImportPreviewPanel({csrf,base,onSubmitted}:{csrf:string;base:str
   }finally{inFlight.current=false;setBusy(false);}
  }
  return <div>
-  <h2>初期情報インポート</h2>
+  <h2>会員企業登録・CSV取込</h2>
   <p>企業情報は確認後に登録申請できます。確定には別の権限者の確認が必要です。人物情報はプレビューのみです。</p>
   <label>情報の種類 <select disabled={busy||retryPending} value={kind} onChange={e=>{clear();setKind(e.target.value==='PERSON'?'PERSON':'ORGANIZATION');}}>
    <option value="ORGANIZATION">企業情報</option><option value="PERSON">人物・社員情報</option>
   </select></label>
+  {kind==='ORGANIZATION'&&<form onSubmit={event=>void manual(event)}>
+   <h3>1社ずつ登録</h3>
+   <p>選択中の対応サービスへの登録申請です。独立確認で確定するとサービスへの紐づけも完了します。</p>
+   <label>企業名<input value={manualCompany} maxLength={200} required disabled={busy||retryPending} onChange={e=>setManualCompany(e.target.value)}/></label>
+   <label>電話番号（任意）<input type="tel" value={manualPhone} maxLength={80} disabled={busy||retryPending} onChange={e=>setManualPhone(e.target.value)}/></label>
+   <button disabled={busy||retryPending||!manualCompany.trim()}>入力した企業を照合</button>
+  </form>}
   <p>CSV（UTF-8、最大5000行・2MiB） ヘッダー: {kind==='ORGANIZATION'?'企業名,電話番号':'氏名,メールアドレス,電話番号'}</p>
   <label>取込ファイル <input ref={input} type="file" disabled={busy||retryPending} accept=".csv,text/csv" onChange={e=>void read(e.currentTarget.files?.[0])}/></label>
   <button type="button" className="secondary" disabled={busy||retryPending} onClick={clear}>内容をクリア</button>

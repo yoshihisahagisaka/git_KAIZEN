@@ -2,6 +2,10 @@
 
 This checklist organizes existing assets for service acceptance. It does not authorize production data, external delivery, deployment, or new functionality. Synthetic data remains mandatory until an explicit customer-data approval.
 
+Current Hosted Synthetic execution package: `docs/factact-d4b-sonix-hosted-synthetic-acceptance-package-20261213.md`.
+It fixes the current 75-migration contract, synthetic IDs, object-kind-specific Grants, Identity/IAP prerequisites,
+transaction boundaries and STOP conditions. The package is preparation evidence only; Hosted writes remain unapproved.
+
 ## Development-side completion
 
 - Reconcile the current migration/security evidence with the final immutable release digest.

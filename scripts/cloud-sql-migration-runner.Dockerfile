@@ -17,12 +17,11 @@ ADD --checksum=sha256:b0396e9d8770a3770adce7e20ddf6b0b65b60a32f91bd54a143705bc91
 RUN apk add --no-network --allow-untrusted /tmp/supabase.apk >/dev/null \
  && test "$(supabase --version | head -n1)" = "3.5.0"
 
-FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:66c84ac0dbbe2bb75fd0c7fcd28af52c0de2eadf7ae94fa37e9e7f17d75d6098 AS proxy
+FROM gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:d9ba985eef27edaa08b1d9bb2166837e99e5146490c0601ca4f6bdec22c387df AS proxy
 
 FROM docker.io/library/node:24-alpine@sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54 AS runner
 ENV NODE_ENV=production \
-    HOME=/home/nonroot \
-    SUPABASE_BIN=/usr/local/bin/supabase
+    HOME=/home/nonroot
 WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 COPY apps/web/package.json apps/web/package.json

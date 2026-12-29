@@ -19,9 +19,18 @@ const denied=()=>new DomainError(
 export class PgRequestPushStore{
  constructor(
   private pool:Pool,
-  private identity:IdentityStore,
-  private requests:PgServiceRequestStore
+  private identity:Pick<IdentityStore,'readSession'|'loadActiveOperator'>,
+  private requests:PgServiceRequestStore,private external=false
  ){}
+
+ private async binding(db:import('pg').PoolClient,a:RequestActor,hash:string):Promise<string|null>{
+  if(!this.external)return null;
+  const row=(await db.query<{device_id:string}>(
+   'select device_id from factact_private.read_portal_session($1) where tenant_id=$2 and operator_id=$3',
+   [hash,a.tenantId,a.actorId])).rows[0];
+  if(!row)throw denied();
+  return row.device_id;
+ }
 
  private async authorize(
   a:RequestActor,
@@ -55,10 +64,11 @@ export class PgRequestPushStore{
    );
 
    // Recheck the session inside the registration transaction as well.
-   const live=await db.query(
-    'select 1 from factact_private.read_session($1) where tenant_id=$2 and operator_id=$3',
-    [hash,a.tenantId,a.actorId]);
-   if(live.rowCount!==1)throw denied();
+   const device=await this.binding(db,a,hash);
+   if(!this.external){
+    const live=await db.query('select 1 from factact_private.read_session($1) where tenant_id=$2 and operator_id=$3',[hash,a.tenantId,a.actorId]);
+    if(live.rowCount!==1)throw denied();
+   }
 
    const prior=await db.query<{
     id:string;
@@ -70,10 +80,10 @@ export class PgRequestPushStore{
     `select id,actor_operator_id,p256dh,auth_secret,revoked_at
      from factact.request_push_subscriptions
      where tenant_id=$1
-       and session_token_hash=$2
+       and (($4::uuid is null and portal_device_id is null and session_token_hash=$2) or portal_device_id=$4::uuid)
        and endpoint=$3 and revoked_at is null
      for update`,
-    [a.tenantId,hash,input.endpoint]
+    [a.tenantId,hash,input.endpoint,device]
    );
 
    const row=prior.rows[0];
@@ -97,10 +107,10 @@ export class PgRequestPushStore{
    const inserted=await db.query(
     `insert into factact.request_push_subscriptions
      (id,tenant_id,actor_operator_id,
-      session_token_hash,endpoint,p256dh,auth_secret)
-     values($1,$2,$3,$4,$5,$6,$7) on conflict do nothing`,
+      session_token_hash,endpoint,p256dh,auth_secret,portal_device_id)
+     values($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing`,
     [id,a.tenantId,a.actorId,hash,
-     input.endpoint,input.keys.p256dh,input.keys.auth]
+     input.endpoint,input.keys.p256dh,input.keys.auth,device]
    );
 
    if(inserted.rowCount!==1)throw new DomainError(
@@ -115,9 +125,10 @@ export class PgRequestPushStore{
  /** Only the current session's active subscription is visible. */
  async status(a:RequestActor,hash:string,endpoint:string){
   return withTenant(this.pool,a.tenantId,async db=>{
+   const device=await this.binding(db,a,hash);
    const q=await db.query<{id:string}>(
-    'select id from factact.request_push_subscriptions where tenant_id=$1 and actor_operator_id=$2 and session_token_hash=$3 and endpoint=$4 and revoked_at is null',
-    [a.tenantId,a.actorId,hash,endpoint]);
+    'select id from factact.request_push_subscriptions where tenant_id=$1 and actor_operator_id=$2 and (($5::uuid is null and portal_device_id is null and session_token_hash=$3) or portal_device_id=$5::uuid) and endpoint=$4 and revoked_at is null',
+    [a.tenantId,a.actorId,hash,endpoint,device]);
    return {id:q.rows[0]?.id??null};
   },true);
  }
@@ -128,15 +139,16 @@ export class PgRequestPushStore{
   id:string
  ){
   return withTenant(this.pool,a.tenantId,async db=>{
+   const device=await this.binding(db,a,hash);
    await db.query(
     `update factact.request_push_subscriptions
      set revoked_at=clock_timestamp()
      where tenant_id=$1
        and actor_operator_id=$2
-       and session_token_hash=$3
+       and (($5::uuid is null and portal_device_id is null and session_token_hash=$3) or portal_device_id=$5::uuid)
        and id=$4
        and revoked_at is null`,
-    [a.tenantId,a.actorId,hash,id]
+    [a.tenantId,a.actorId,hash,id,device]
    );
 
    return {ok:true};
@@ -153,7 +165,7 @@ export class PgRequestPushStore{
      set revoked_at=clock_timestamp()
      where tenant_id=$1
        and actor_operator_id=$2
-       and session_token_hash=$3
+       and session_token_hash=$3 and portal_device_id is null
        and revoked_at is null`,
     [a.tenantId,a.actorId,hash]
    );

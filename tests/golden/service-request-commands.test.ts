@@ -5,7 +5,7 @@ import {PgRequestTeamsDispatch} from '../../apps/web/src/server/persistence/requ
 import {PgServiceRequestStore} from '../../apps/web/src/server/persistence/service-request-store.js';
 let db:Awaited<ReturnType<typeof testDatabase>>,store:PgServiceRequestStore,partner:string;
 const a={tenantId:ids.tenant,actorId:ids.operator},s={serviceId:ids.service,contractProfileId:ids.contract};
-beforeAll(async()=>{db=await testDatabase();store=new PgServiceRequestStore(db.runtime);},120_000);
+beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});store=new PgServiceRequestStore(db.runtime);},120_000);
 beforeEach(async()=>{
  await db.reset();partner=randomUUID();const org=randomUUID();
  await db.admin.query("insert into factact.organizations(id,tenant_id,name,status) values($1,$2,'Synthetic partner','ACTIVE')",[org,ids.tenant]);

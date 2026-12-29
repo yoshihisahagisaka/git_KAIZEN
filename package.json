@@ -24,7 +24,12 @@
     "db:prepare-support": "tsx --env-file=.env scripts/prepare-support-demo.ts",
     "auth:verify-local": "tsx --env-file=.env scripts/verify-google-identity.ts",
     "auth:verify-grant-approver": "tsx --env-file=.env scripts/verify-google-identity.ts --scoped-grant-approver",
+    "auth:verify-hosted-initial-operator": "tsx --env-file=.env scripts/verify-google-identity.ts --hosted-initial-operator",
+    "auth:verify-hosted-additional-operator": "tsx --env-file=.env scripts/verify-google-identity.ts --hosted-additional-operator",
     "db:provision-grant-approver": "tsx --env-file=.env scripts/provision-scoped-grant-approver.ts",
+    "db:bootstrap-hosted-grant-approver": "tsx scripts/hosted-grant-approver-bootstrap.ts",
+    "db:bootstrap-hosted-operator": "tsx scripts/hosted-initial-operator-bootstrap.ts",
+    "db:bootstrap-hosted-sonix": "tsx scripts/hosted-sonix-bootstrap.ts",
     "db:migrate": "supabase migration up --local",
     "db:preflight-registry-executor": "tsx scripts/registry-migration-preflight.ts",
     "db:reset": "supabase db reset --local",
@@ -35,6 +40,7 @@
     "cookie-parser": "1.4.7",
     "express": "5.2.1",
     "helmet": "8.3.0",
+    "nodemailer": "10.6.1",
     "openid-client": "6.8.8",
     "pg": "8.23.0",
     "pino": "10.3.1",
@@ -49,6 +55,7 @@
     "@types/cookie-parser": "1.4.10",
     "@types/express": "5.0.6",
     "@types/node": "24.13.3",
+    "@types/nodemailer": "6.4.24",
     "@types/pg": "8.23.1",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.7",
@@ -60,7 +67,7 @@
     "supertest": "7.2.2",
     "tsx": "4.23.13",
     "typescript": "7.0.2",
-    "vite": "8.3.5",
+    "vite": "8.3.7",
     "vitest": "5.0.5"
   }
 }

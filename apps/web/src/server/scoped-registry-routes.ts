@@ -11,6 +11,8 @@ import type {ScopedContactPointPage,ScopedRegistryDeviceCursor,ScopedRegistryDev
 import type {RegistryEditCommands} from '../../../../packages/application/src/registry-edit-commands.js';
 
 export interface ScopedRegistryReader {
+ businessAccountCommand?(principal:ContactAddPrincipal,
+  kind:'directory'|'affiliatedPeople'|'list'|'queue'|'propose'|'confirm'|'personContacts'|'personContactPropose'|'personContactLifecycle',args:readonly unknown[]):Promise<unknown>;
  contactLifecycleQueue?(principal:ContactAddPrincipal,serviceId:string,organizationId:string,mode:'OWN'|'REVIEW',limit:number,cursor:string|null):Promise<ContactLifecycleQueuePage>;
  contactLifecyclePropose?(principal:ContactAddPrincipal,input:ContactLifecycleInput):Promise<string>;
  contactLifecycleConfirm?(principal:ContactAddPrincipal,changeId:string,summary:string):Promise<string>;
@@ -48,6 +50,77 @@ export function scopedRegistryRoutes(reader:ScopedRegistryReader,commands?:Regis
   };
   const clean=(s:string)=>!/[\u0000-\u001f\u007f-\u009f]/u.test(s);
   const reason=z.string().trim().min(1).max(1000).refine(clean);
+  if(reader.businessAccountCommand){
+   const personBase='/scoped/registry/contact-management/direct-person';
+   const personScope=z.strictObject({serviceId:z.uuid(),contractProfileId:z.uuid(),serviceRecipientId:z.uuid(),personId:z.uuid()});
+   router.post(personBase+'/list',async(req,res)=>{
+    const x=personScope.extend({review:z.boolean(),cursor:z.uuid().nullable(),limit:z.number().int().min(1).max(50)}).parse(req.body);
+    res.json({ok:true,data:await gate(()=>reader.businessAccountCommand!(principal(res.locals),'personContacts',
+     [x.serviceId,x.contractProfileId,x.serviceRecipientId,x.personId,x.review,x.cursor,x.limit]))});
+   });
+   router.post(personBase+'/propose',async(req,res)=>{
+    const x=personScope.extend({requestId:z.uuid(),phones:z.array(z.string().trim().min(1).max(80)).min(1).max(10),
+     sourceLabel:z.string().trim().min(1).max(200).refine(clean),reason}).parse(req.body);
+    const changeId=await gate(()=>reader.businessAccountCommand!(principal(res.locals),'personContactPropose',
+     [x.requestId,x.serviceId,x.contractProfileId,x.serviceRecipientId,x.personId,x.phones,x.sourceLabel,x.reason]));
+    res.status(201).json({ok:true,data:{changeId}});
+   });
+   router.post(personBase+'/lifecycle',async(req,res)=>{
+    const x=personScope.extend({requestId:z.uuid(),contactId:z.uuid(),revision:z.number().int().nonnegative(),
+     operation:z.enum(['REPLACE','RETIRE']),replacement:z.string().trim().min(1).max(80).optional(),
+     sourceLabel:z.string().trim().min(1).max(200).refine(clean),reason,
+    }).refine(value=>(value.operation==='REPLACE')===Boolean(value.replacement)).parse(req.body);
+    const changeId=await gate(()=>reader.businessAccountCommand!(principal(res.locals),'personContactLifecycle',
+     [x.requestId,x.serviceId,x.contractProfileId,x.serviceRecipientId,x.personId,x.contactId,x.operation,
+      x.revision,null,x.replacement??null,x.sourceLabel,x.reason]));
+    res.status(201).json({ok:true,data:{changeId}});
+   });
+   const base='/scoped/registry/contact-management/business-accounts';
+   const owner=z.strictObject({kind:z.enum(['ORGANIZATION','PERSON']),id:z.uuid()});
+   const scope={serviceId:z.uuid(),contractProfileId:z.uuid(),serviceRecipientId:z.uuid(),owner};
+   const page={limit:z.number().int().min(1).max(50).default(20),cursor:z.uuid().nullable().default(null)};
+   router.post(base+'/affiliated-people',async(req,res)=>{
+    const x=z.strictObject({serviceId:z.uuid(),contractProfileId:z.uuid(),serviceRecipientId:z.uuid(),organizationId:z.uuid(),...page}).parse(req.body);
+    res.json({ok:true,data:await gate(()=>reader.businessAccountCommand!(principal(res.locals),'affiliatedPeople',
+     [x.serviceId,x.contractProfileId,x.serviceRecipientId,x.organizationId,x.cursor,x.limit]))});
+   });
+   const read=z.strictObject({...scope,...page});
+   const queue=z.strictObject({...scope,...page,mode:z.enum(['OWN','REVIEW'])});
+   const applicationRef=z.union([z.strictObject({applicationId:z.uuid()}),z.strictObject({
+    name:z.string().trim().min(1).max(200).refine(clean),namespaceKey:z.string().trim().min(1).max(200).refine(clean),
+   })]);
+   const proposal=z.strictObject({...scope,requestId:z.uuid(),operation:z.enum(['ADD','REPLACE','RETIRE']),
+    applicationRef:applicationRef.optional(),accountIdentifier:z.string().trim().min(1).max(320).refine(clean).optional(),
+    assignmentId:z.uuid().optional(),sourceLabel:z.string().trim().min(1).max(200).refine(clean),reason,
+   }).refine(x=>(x.operation==='ADD'?!x.assignmentId:!!x.assignmentId)
+    &&(x.operation==='RETIRE'?!x.applicationRef&&!x.accountIdentifier:!!x.applicationRef&&!!x.accountIdentifier));
+   router.post(base+'/directory',async(req,res)=>{
+    const x=z.strictObject({query:z.string().trim().max(200).refine(clean),...page}).parse(req.body);
+    res.json({ok:true,data:await gate(()=>reader.businessAccountCommand!(principal(res.locals),'directory',
+     [x.query,x.limit,x.cursor]))});
+   });
+   router.post(base+'/list',async(req,res)=>{
+    const x=read.parse(req.body);
+    res.json({ok:true,data:await gate(()=>reader.businessAccountCommand!(principal(res.locals),'list',
+     [x.serviceId,x.contractProfileId,x.serviceRecipientId,x.owner.kind,x.owner.id,x.limit,x.cursor]))});
+   });
+   router.post(base+'/queue',async(req,res)=>{
+    const x=queue.parse(req.body);
+    res.json({ok:true,data:await gate(()=>reader.businessAccountCommand!(principal(res.locals),'queue',
+     [x.serviceId,x.contractProfileId,x.serviceRecipientId,x.owner.kind,x.owner.id,x.mode,x.limit,x.cursor]))});
+   });
+   router.post(base+'/propose',async(req,res)=>{
+    const {requestId,serviceId,contractProfileId,serviceRecipientId,...payload}=proposal.parse(req.body);
+    const changeId=await gate(()=>reader.businessAccountCommand!(principal(res.locals),'propose',
+     [requestId,serviceId,contractProfileId,serviceRecipientId,payload]));
+    res.status(201).json({ok:true,data:{changeId}});
+   });
+   router.post(base+'/confirm',async(req,res)=>{
+    const x=z.strictObject({changeId:z.uuid(),summary:reason}).parse(req.body);
+    const changeId=await gate(()=>reader.businessAccountCommand!(principal(res.locals),'confirm',[x.changeId,x.summary]));
+    res.json({ok:true,data:{changeId}});
+   });
+  }
   if(reader.contactLifecycleQueue&&reader.contactLifecyclePropose&&reader.contactLifecycleConfirm){
    router.get('/scoped/registry/contact-management/lifecycle/queue',async(req,res)=>{
     const input=z.strictObject({serviceId:z.uuid(),organizationId:z.uuid(),mode:z.enum(['OWN','REVIEW']),

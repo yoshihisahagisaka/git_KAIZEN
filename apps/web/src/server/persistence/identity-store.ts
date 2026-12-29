@@ -44,6 +44,12 @@ export class PgIdentityStore implements IdentityStore {
       return {tenantId:row.tenant_id,operatorId:row.operator_id,isLoginDefault:row.is_login_default};
     });
   }
+  async claimInternalInvitation(identity:Identity):Promise<boolean>{
+    if(identity.issuer!=='https://accounts.google.com'||!identity.verifiedInternalEmail)return false;
+    const result=await this.oidcSessionPool.query<{claimed:boolean}>(
+      'select factact_private.setup_staff_claim($1,$2,$3) as claimed',[identity.issuer,identity.subject,identity.verifiedInternalEmail]);
+    return result.rows[0]?.claimed===true;
+  }
   async createSession(hash: string, ref: OperatorRef, csrfToken: string): Promise<void> {
     await this.pool.query('select factact_private.create_session($1,$2,$3,$4)', [hash, ref.tenantId, ref.operatorId, csrfToken]);
   }

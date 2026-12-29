@@ -253,19 +253,45 @@ describe('P0-A receive-only preserves an unevaluated Event',()=>{
 });
 
 describe('own pending receipts',()=>{
- it('lists own unevaluated Events for the selected service only and removes them after authorized evaluation',async()=>{
+ it('lists own unevaluated and beneficiary-unconfirmed receipts for the selected service, with separate update authority',async()=>{
   const grantId=await grant();
   const held=(await post({...intake(),decision:'DEFERRED',reason:''}).expect(201)).body.data;
-  await post({...intake(),caller:{...intake().caller,organizationName:'別受付企業'}}).expect(201);
+  const received=(await post({...intake(),caller:{...intake().caller,organizationName:'別受付企業'}}).expect(201)).body.data;
+  expect(received.workId).toBeTruthy();
   const list=(serviceId:string=ids.service)=>request(app).get('/api/scoped/support-intake/pending?serviceId='+serviceId).set('Cookie',cookie);
-  expect((await list().expect(200)).body.data.items).toEqual([expect.objectContaining({eventId:held.eventId,canStart:false})]);
+  const expectPending=async(...expected:{eventId:string;workId:string|null;canStart:boolean}[])=>{
+   const items=(await list().expect(200)).body.data.items;
+   // Neither timestamp ties nor UUID ordering change the required exact set.
+   expect(items).toHaveLength(expected.length);
+   expect(items).toEqual(expect.arrayContaining(expected.map(row=>expect.objectContaining(row))));
+  };
+  await expectPending(
+   {eventId:held.eventId,workId:null,canStart:false},
+   {eventId:received.eventId,workId:received.workId,canStart:false});
   expect((await list(randomUUID()).expect(200)).body.data.items).toEqual([]);
+  const own=(await getBeneficiary(received.eventId).expect(200)).body.data;
+  expect(own).toMatchObject({beneficiaryRevision:0,beneficiaryKind:null,canConfirm:false});
+  await postBeneficiary(received.eventId,{requestId:randomUUID(),serviceId:ids.service,expectedRevision:0,
+   kind:'CONFIRMED',organizationId:own.callerOrganizationId,humanConfirmed:true,reason:'確認'}).expect(404);
+  await request(app).get('/api/scoped/support-work/'+received.workId).set('Cookie',cookie).expect(404);
   await operationGrant('UPDATE');
-  expect((await list().expect(200)).body.data.items).toEqual([expect.objectContaining({eventId:held.eventId,canStart:true})]);
-  await request(app).post('/api/scoped/support-intake/events/'+held.eventId+'/evaluate')
+  await expectPending(
+   {eventId:held.eventId,workId:null,canStart:true},
+   {eventId:received.eventId,workId:received.workId,canStart:true});
+  const started=(await request(app).post('/api/scoped/support-intake/events/'+held.eventId+'/evaluate')
    .set('Cookie',cookie).set('Origin',config.origin).set('x-csrf-token','csrf')
-   .send({serviceId:ids.service,decision:'REQUIRED',reason:''}).expect(200);
-  expect((await list().expect(200)).body.data.items).toEqual([]);
+   .send({serviceId:ids.service,decision:'REQUIRED',reason:''}).expect(200)).body.data;
+  expect(started.eventId).toBe(held.eventId);
+  expect(started.workId).toBeTruthy();
+  await expectPending(
+   {eventId:held.eventId,workId:started.workId,canStart:true},
+   {eventId:received.eventId,workId:received.workId,canStart:true});
+  const beneficiary=(await getBeneficiary(held.eventId).expect(200)).body.data;
+  expect(beneficiary).toMatchObject({beneficiaryRevision:0,beneficiaryKind:null,canConfirm:true});
+  await postBeneficiary(held.eventId,{requestId:randomUUID(),serviceId:ids.service,expectedRevision:0,
+   kind:'CONFIRMED',organizationId:beneficiary.callerOrganizationId,humanConfirmed:true,reason:'確認'}).expect(200);
+  await expectPending({eventId:received.eventId,workId:received.workId,canStart:true});
+  await request(app).get('/api/scoped/support-work/'+started.workId).set('Cookie',cookie).expect(404);
   await db.admin.query(`update factact.scoped_actor_grants set status='REVOKED',revoked_at=now(),revoked_by_operator_id=$2,revocation_reason='停止' where id=$1`,[grantId,ids.operator]);
   expect((await list().expect(200)).body.data.items).toEqual([]);
  });
