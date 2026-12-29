@@ -3,6 +3,7 @@ import {afterAll,beforeAll,describe,expect,it} from 'vitest';
 import {assertOidcSessionMinterRole,assertRuntimeRole} from '../../apps/web/src/server/persistence/database.js';
 import {assertSchemaReady} from '../../apps/web/src/server/persistence/schema-ready.js';
 import {testDatabase} from '../fixtures/database.js';
+import {installedReadback,readAclLedger} from '../../scripts/cloud-sql-migration-runner.js';
 
 const finalization='20261205000100_executor_function_acl_finalization.sql';
 const executors=['factact_registry_executor','factact_device_executor',
@@ -21,8 +22,8 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
   beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});},60_000);
   afterAll(async()=>{await db?.close();},60_000);
 
-  it('applies all 77 migrations with a non-superuser and leaves exact startup boundaries',async()=>{
-    expect(await aclSummary(db)).toEqual({owned:49,public_execute:0,runtime_execute:27});
+  it('applies all 81 migrations with a non-superuser and leaves exact startup boundaries',async()=>{
+    expect(await aclSummary(db)).toEqual({owned:64,public_execute:0,runtime_execute:36});
     await assertRuntimeRole(db.runtime);
     await assertOidcSessionMinterRole(db.oidc);
     await assertSchemaReady(db.runtime);
@@ -30,7 +31,7 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
       count(*) filter(where relrowsecurity and relforcerowsecurity)::integer forced
       from pg_class c join pg_namespace n on n.oid=c.relnamespace
       where n.nspname='factact' and c.relkind='r'`)).rows)
-      .toEqual([{total:57,forced:57}]);
+      .toEqual([{total:62,forced:62}]);
   });
 
   it('denies Runtime access to Executor private helpers and internal functions',async()=>{
@@ -67,6 +68,10 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
         '20261212000100_grant_executor_finalization.sql',
         '20261219000100_portal_email_identity.sql',
         '20261221000100_operational_setup.sql',
+        '20261227000100_contract_service_recipients.sql',
+        '20261227000200_business_account_storage.sql',
+        '20261227000300_portal_recipient_qualifications.sql',
+        '20261227000400_direct_person_contacts.sql',
       ])await legacy.migrator.query(await readFile(`supabase/migrations/${name}`,'utf8'));
       await assertSchemaReady(legacy.runtime);
       // On the complete schema, the original Device Session gate must still
@@ -78,7 +83,7 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
       }finally{
         await legacy.admin.query('revoke execute on function factact.device_record_observation_session(text,jsonb) from public');
       }
-      expect(await aclSummary(legacy)).toEqual({owned:49,public_execute:0,runtime_execute:27});
+      expect(await aclSummary(legacy)).toEqual({owned:64,public_execute:0,runtime_execute:36});
       await assertSchemaReady(legacy.runtime);
     }finally{await legacy.close();}
   },60_000);
@@ -99,5 +104,24 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
         .toEqual(executors.sort().map(role=>({role,member:'factact_migrator',grantor:'postgres',
           admin_option:true,set_option:false,inherit_option:false})));
     }finally{await legacy.close();}
+  },60_000);
+  it('preserves the exact 77-migration baseline if the first recipient migration fails',async()=>{
+    const file='20261227000100_contract_service_recipients.sql';
+    const baseline=await testDatabase({stopBeforeMigration:file,skipSeed:true,migrationAsNonSuperuser:true});
+    const ledger=await readAclLedger('scripts/cloud-sql-migration-acl-ledger.json');
+    const client=await baseline.migrator.connect();
+    try{
+      const before=await installedReadback(client,ledger,'BASELINE_77');
+      const sql=await readFile(`supabase/migrations/${file}`,'utf8');
+      expect(sql.match(/^commit;$/gmu)).toHaveLength(1);
+      await expect(client.query(sql.replace(/^commit;$/mu,'select 1/0;\ncommit;'))).rejects.toMatchObject({code:'22012'});
+      await client.query('rollback');
+      expect(await installedReadback(client,ledger,'BASELINE_77')).toEqual(before);
+      expect((await client.query("select to_regclass('factact.contract_service_recipients') is null absent")).rows)
+        .toEqual([{absent:true}]);
+    }finally{
+      client.release();
+      await baseline.close();
+    }
   },60_000);
 });

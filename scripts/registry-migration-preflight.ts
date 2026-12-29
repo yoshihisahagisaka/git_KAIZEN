@@ -110,6 +110,9 @@ select current_database() as database_name,current_user as actor_name,
   (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='factact' and c.relkind='r' and c.relname='affiliated_person_add_requests') as affiliated_person_add_table_count,
   (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='factact' and c.relkind='r' and c.relname='contact_point_lifecycle_requests') as contact_lifecycle_table_count,
   (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='factact' and c.relkind='r' and c.relname='knowledge_candidate_reviews') as knowledge_review_table_count,
+  (select count(*)::integer from pg_class c join pg_namespace n on n.oid=c.relnamespace
+   where n.nspname='factact' and c.relkind='r' and c.relname in
+    ('contract_service_recipients','applications','business_accounts','business_account_assignments','business_account_change_requests')) as recipient_release_table_count,
  (select count(*)::integer from pg_policies p join target_tables t
   on t.name=p.tablename where p.schemaname='factact'
    and p.policyname='registry_executor_tenant') as executor_rls_policy_count,
@@ -155,6 +158,7 @@ export async function readRegistryPreflight(db:RegistryPreflightQuery):Promise<R
   const expectedFunctionCount=r.return_rpc_exists?7:4;
   // Recognize the two explicitly reviewed ledgers, never accept a partial
   // request migration or an unprotected extra table just because the count matches.
+  const releaseTables=(r as typeof r&{recipient_release_table_count:number}).recipient_release_table_count;
   const forcedTenantRls=r.force_rls_count===r.tenant_table_count&&
     ((r.tenant_table_count===37&&r.request_table_count===0&&r.notification_table_count===0&&r.teams_table_count===0&&r.teams_attempt_table_count===0)||
      (r.tenant_table_count===41&&r.request_table_count===4&&r.notification_table_count===0&&r.teams_table_count===0&&r.teams_attempt_table_count===0)||
@@ -172,7 +176,7 @@ export async function readRegistryPreflight(db:RegistryPreflightQuery):Promise<R
      (r.tenant_table_count===54&&r.request_table_count===4&&r.notification_table_count===1&&r.teams_table_count===2&&r.teams_attempt_table_count===1&&r.contact_point_table_count===1&&r.inquiry_link_table_count===1&&r.public_receipt_table_count===1&&r.public_receipt_link_table_count===1&&r.push_subscription_table_count===1&&r.push_delivery_table_count===1&&r.public_receipt_correction_table_count===1&&r.initial_org_import_table_count===1&&r.contact_add_table_count===1&&r.affiliated_person_add_table_count===0)||
      (r.tenant_table_count===55&&r.request_table_count===4&&r.notification_table_count===1&&r.teams_table_count===2&&r.teams_attempt_table_count===1&&r.contact_point_table_count===1&&r.inquiry_link_table_count===1&&r.public_receipt_table_count===1&&r.public_receipt_link_table_count===1&&r.push_subscription_table_count===1&&r.push_delivery_table_count===1&&r.public_receipt_correction_table_count===1&&r.initial_org_import_table_count===1&&r.contact_add_table_count===1&&r.affiliated_person_add_table_count===1&&r.contact_lifecycle_table_count===0)||
      (r.tenant_table_count===56&&r.request_table_count===4&&r.notification_table_count===1&&r.teams_table_count===2&&r.teams_attempt_table_count===1&&r.contact_point_table_count===1&&r.inquiry_link_table_count===1&&r.public_receipt_table_count===1&&r.public_receipt_link_table_count===1&&r.push_subscription_table_count===1&&r.push_delivery_table_count===1&&r.public_receipt_correction_table_count===1&&r.initial_org_import_table_count===1&&r.contact_add_table_count===1&&r.affiliated_person_add_table_count===1&&r.contact_lifecycle_table_count===1&&r.knowledge_review_table_count===0)||
-     (r.tenant_table_count===57&&r.request_table_count===4&&r.notification_table_count===1&&r.teams_table_count===2&&r.teams_attempt_table_count===1&&r.contact_point_table_count===1&&r.inquiry_link_table_count===1&&r.public_receipt_table_count===1&&r.public_receipt_link_table_count===1&&r.push_subscription_table_count===1&&r.push_delivery_table_count===1&&r.public_receipt_correction_table_count===1&&r.initial_org_import_table_count===1&&r.contact_add_table_count===1&&r.affiliated_person_add_table_count===1&&r.contact_lifecycle_table_count===1&&r.knowledge_review_table_count===1));
+     ((r.tenant_table_count===57||(r.tenant_table_count===62&&releaseTables===5))&&r.request_table_count===4&&r.notification_table_count===1&&r.teams_table_count===2&&r.teams_attempt_table_count===1&&r.contact_point_table_count===1&&r.inquiry_link_table_count===1&&r.public_receipt_table_count===1&&r.public_receipt_link_table_count===1&&r.push_subscription_table_count===1&&r.push_delivery_table_count===1&&r.public_receipt_correction_table_count===1&&r.initial_org_import_table_count===1&&r.contact_add_table_count===1&&r.affiliated_person_add_table_count===1&&r.contact_lifecycle_table_count===1&&r.knowledge_review_table_count===1));
   const common=r.server_version>=160000 && forcedTenantRls
     && !r.runtime_name_update && !r.runtime_source_insert
     && !r.runtime_private_helper && r.runtime_rpc_count===expectedRpcCount;

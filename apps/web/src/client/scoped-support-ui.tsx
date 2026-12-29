@@ -9,6 +9,7 @@ import {ScopedReceptionWorkspace} from './scoped-support-intake.js';
 import type {CtiReceptionHint} from '../../../../packages/domain/src/cti-reception.js';
 import {api,ApiError} from './api.js';
 import {ContactManagement} from './contact-management.js';
+import {BusinessAccountManagement} from './business-account-management.js';
 import {ScopedContactPoints} from './scoped-contact-points.js';
 import {InitialImportEntry} from './initial-import-ui.js';
 import {ScopedRegistryReviewUI} from './scoped-registry-review-ui.js';
@@ -214,6 +215,8 @@ export function ScopedSupportUI({csrf,initialCti=null,internalWorkspace=false,po
   const [setupAvailable,setSetupAvailable]=useState(false);
   const [policyAvailable,setPolicyAvailable]=useState(false);
   const [portalAvailable,setPortalAvailable]=useState(false);
+  const [adminService,setAdminService]=useState('');
+  const [adminSetupRevision,setAdminSetupRevision]=useState(0);
   const adminAvailable=setupAvailable||policyAvailable||(portalAdmin&&portalAvailable);
   useEffect(()=>{if(view==='admin'&&!adminAvailable)setView('work');},[view,adminAvailable]);
   const show=(target:WorkspaceView)=>!internalWorkspace||view===target;
@@ -490,6 +493,7 @@ export function ScopedSupportUI({csrf,initialCti=null,internalWorkspace=false,po
         {internalWorkspace&&<h2>顧客情報</h2>}
         {serviceId&&!contextLocked&&<InitialImportEntry key={serviceId} csrf={csrf} serviceId={serviceId}/>}
         <ContactManagement csrf={csrf} disabled={contextLocked}/>
+        <BusinessAccountManagement csrf={csrf} disabled={contextLocked}/>
       </div>
       <div className="workspace-utility" hidden={!show('report')}>
         {serviceId&&<SupportReportExport key={'support-report:'+serviceId} csrf={csrf} serviceId={serviceId} disabled={contextLocked}/>}
@@ -497,9 +501,11 @@ export function ScopedSupportUI({csrf,initialCti=null,internalWorkspace=false,po
       <div className="workspace-utility" hidden={!show('review')}><ScopedRegistryReviewUI csrf={csrf}/></div>
       {internalWorkspace&&<section className="workspace-utility workspace-administration" hidden={!show('admin')} aria-label="管理メニュー">
         <h2>管理メニュー</h2>
-        <OperationalSetupUI csrf={csrf} onAvailabilityChange={setSetupAvailable}/>
+        <OperationalSetupUI csrf={csrf} onAvailabilityChange={setSetupAvailable} sharedService={adminService}
+          onServiceChange={setAdminService} onSetupChange={()=>setAdminSetupRevision(value=>value+1)}/>
         <OperatorPolicyAdminUI csrf={csrf} onAvailabilityChange={setPolicyAvailable}/>
-        {portalAdmin&&<PortalAdminUI csrf={csrf} onAvailabilityChange={setPortalAvailable}/>}
+        {portalAdmin&&<PortalAdminUI csrf={csrf} onAvailabilityChange={setPortalAvailable} sharedService={adminService}
+          onServiceChange={setAdminService} setupRevision={adminSetupRevision}/>}
       </section>}
       {show('work')&&error&&<p role="alert">{error}</p>}
       <div className="scoped-support-panels" hidden={!show('work')}>

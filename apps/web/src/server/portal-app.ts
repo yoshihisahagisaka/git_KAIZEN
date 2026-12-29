@@ -43,6 +43,8 @@ export async function startPortal(env:NodeJS.ProcessEnv,logger:Logger){
    and not exists(select 1 from pg_auth_members where member=r.oid)
    and not exists(select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname in('factact','factact_private') and c.relowner=r.oid)
    and to_regprocedure('factact_private.read_portal_session(text)') is not null
+   and coalesce(has_function_privilege(current_user,
+    to_regprocedure('factact_private.portal_recipient_qualification_effective(uuid,uuid,uuid,uuid,uuid)'), 'EXECUTE'),false)
    and not has_function_privilege(current_user,'factact_private.portal_admin_list(text,uuid)','EXECUTE')
    and not has_table_privilege(current_user,'factact.work','SELECT')
    and not has_table_privilege(current_user,'factact_private.portal_devices','SELECT') safe

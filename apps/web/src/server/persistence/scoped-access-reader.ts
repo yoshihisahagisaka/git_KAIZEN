@@ -172,6 +172,23 @@ export class PgScopedAccessReader {
   });
  }
 
+ async businessAccountCommand(principal:ContactAddPrincipal,kind:'directory'|'affiliatedPeople'|'list'|'queue'|'propose'|'confirm'|'personContacts'|'personContactPropose'|'personContactLifecycle',args:readonly unknown[]):Promise<unknown>{
+  const statements={
+   directory:'select factact.business_account_directory_session($1,$2,$3,$4) data',
+   affiliatedPeople:'select factact.business_account_affiliated_people_session($1,$2,$3,$4,$5,$6,$7) data',
+   list:'select factact.business_account_list_session($1,$2,$3,$4,$5,$6,$7,$8) data',
+   queue:'select factact.business_account_queue_session($1,$2,$3,$4,$5,$6,$7,$8,$9) data',
+   propose:'select factact.business_account_propose_session($1,$2,$3,$4,$5,$6) data',
+   confirm:'select factact.business_account_confirm_session($1,$2,$3) data',
+   personContacts:'select factact.direct_person_contacts_session($1,$2,$3,$4,$5,$6,$7,$8) data',
+   personContactPropose:'select factact.direct_person_contact_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9) data',
+   personContactLifecycle:'select factact.direct_person_contact_lifecycle_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) data',
+  } as const;
+  return withTenant(this.pool,principal.tenantId,async db=>{
+   const {rows}=await db.query<{data:unknown}>(statements[kind],[principal.sessionHash,...args]);
+   return rows[0]?.data;
+  },kind==='directory'||kind==='affiliatedPeople'||kind==='list'||kind==='queue'||kind==='personContacts');
+ }
  async contactAddDirectory(principal:ContactAddPrincipal,q:string,limit:number,cursor:string|null):Promise<ContactManagementDirectory>{
   return withTenant(this.pool,principal.tenantId,async db=>{
    const {rows}=await db.query<{data:ContactManagementDirectory}>('select factact.contact_add_directory_session($1,$2,$3,$4) data',[principal.sessionHash,q,limit,cursor]);

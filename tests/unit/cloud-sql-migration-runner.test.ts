@@ -10,8 +10,8 @@ const base={
   MIGRATION_DATABASE_URL:'postgresql://factact_migrator@127.0.0.1:5432/factact_staging',
   MIGRATION_DATABASE_PASSWORD:'synthetic-secret',MIGRATION_TARGET_PROJECT:'pj-factact',
   MIGRATION_TARGET_INSTANCE:'factact-staging-pg17',INSTANCE_CONNECTION_NAME:'isolated',
-  MIGRATION_APPLICATION_COMMIT:'991c583f3419fc451336d70a415864a534ad48fd',
-  MIGRATION_APPLICATION_TREE:'e2fd4b44a2fe981b830506f80dbdb0cc57935c67',
+  MIGRATION_APPLICATION_COMMIT:'fd6bdfa356d12925c503cad79f062b13e56ffdf0',
+  MIGRATION_APPLICATION_TREE:'cfd67d56aa05b875f6ac549a89b63ef8518acef8',
   MIGRATION_ENVIRONMENT:'isolated',
 };
 const hosted={...base,MIGRATION_ENVIRONMENT:'hosted',
@@ -87,7 +87,8 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     const migrations=resolve('supabase/migrations');
     const manifest=resolve(root,'manifest.json');
     const canonical=await readFile(resolve('scripts/cloud-sql-migration-manifest.json'),'utf8');
-    await writeFile(manifest,canonical.replace('991c583','991c584'));
+    const replacement=JSON.parse(canonical); replacement.applicationCommit='0'.repeat(40);
+    await writeFile(manifest,JSON.stringify(replacement));
     await expect(verifyMigrationManifest(manifest,migrations))
       .rejects.toThrow('MIGRATION_GATE_MANIFEST_SELF_HASH_MISMATCH');
   });
@@ -115,12 +116,13 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     await expect(readAclLedger(changed)).rejects.toThrow('MIGRATION_GATE_ACL_LEDGER_HASH_MISMATCH');
   });
 
-  it('accepts only EMPTY, the exact 76 baseline, or the exact 77 installation',async()=>{
-    const versions=Array.from({length:77},(_,index)=>String(index+1).padStart(14,'0'));
-    const database=(history:string[],residue={role_present:false,policy_present:false,owned_present:false})=>{
+  it('accepts only EMPTY, the exact 77 baseline, or the exact 81 installation',async()=>{
+    const versions=Array.from({length:81},(_,index)=>String(index+1).padStart(14,'0'));
+    const database=(history:string[],residue={partial:false})=>{
       return {query:async(sql:string)=>{
         if(sql.includes('to_regclass'))return {rows:[{present:history.length>0}]};
         if(sql.includes('schema_migrations order'))return {rows:history.map(version=>({version}))};
+        if(sql.includes(') partial'))return {rows:[residue]};
         if(sql.includes('from pg_namespace'))return {rows:[]};
         if(sql.includes('from pg_roles where'))return {rows:[]};
         if(sql.includes('select count(*)::integer count'))return {rows:[{count:0}]};
@@ -129,14 +131,13 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     };
     await expect(readDatabaseState(database([]) as never,versions))
       .resolves.toMatchObject({state:'EMPTY'});
-    await expect(readDatabaseState(database(versions.slice(0,76)) as never,versions))
-      .resolves.toMatchObject({state:'BASELINE_76'});
+    await expect(readDatabaseState(database(versions.slice(0,77)) as never,versions))
+      .resolves.toMatchObject({state:'BASELINE_77'});
     await expect(readDatabaseState(database(versions) as never,versions))
-      .resolves.toMatchObject({state:'INSTALLED_77'});
-    await expect(readDatabaseState(database(versions.slice(0,76),{role_present:true,
-      policy_present:false,owned_present:false}) as never,versions))
-      .rejects.toThrow('MIGRATION_GATE_SETUP_PARTIAL_STATE');
-    const swapped=versions.slice(0,76);swapped[75]='99999999999999';
+      .resolves.toMatchObject({state:'INSTALLED_81'});
+    await expect(readDatabaseState(database(versions.slice(0,77),{partial:true}) as never,versions))
+      .rejects.toThrow('MIGRATION_GATE_RECIPIENT_PARTIAL_STATE');
+    const swapped=versions.slice(0,77);swapped[76]='99999999999999';
     await expect(readDatabaseState(database(swapped) as never,versions))
       .rejects.toThrow('MIGRATION_GATE_HISTORY_MISMATCH');
   });

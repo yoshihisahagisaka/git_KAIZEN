@@ -9,6 +9,19 @@ export const serviceSetup=z.strictObject({serviceId:uuid,contractId:uuid,organiz
  pcBasis:reason,reason});
 export const partySetup=z.strictObject({id:uuid,name:z.string().trim().min(1).max(200),reason});
 export const recipientSetup=z.strictObject({serviceId:uuid,organizationId:uuid,recipientId:uuid,reason});
+export const personRecipientSetup=z.strictObject({serviceId:uuid,personId:uuid,recipientId:uuid,reason});
+export const personRecipientSearch=z.strictObject({serviceId:uuid,query:z.string().trim().min(1).max(100)});
+const bindingReason=reason.refine(value=>!/[\p{Cc}]/u.test(value));
+export const contractRecipientBind=z.strictObject({serviceId:uuid,contractId:uuid,
+ bindings:z.array(z.strictObject({bindingId:uuid,recipientId:uuid})).min(1).max(200),
+ reason:bindingReason});
+export const contractRecipientRevoke=z.strictObject({serviceId:uuid,contractId:uuid,bindingId:uuid,reason:bindingReason});
+type ContractRecipientBinding=z.infer<typeof contractRecipientBind>['bindings'][number];
+export const contractRecipientQuery=z.strictObject({serviceId:uuid,contractId:uuid});
+export interface ContractRecipientOverview{
+ recipientId:string;kind:'ORGANIZATION'|'PERSON';name:string;bindingId:string|null;
+ status:'UNBOUND'|'PENDING'|'EFFECTIVE'|'EXPIRED'|'REVOKED';effectiveFrom:string|null;effectiveUntil:string|null;
+}
 export const staffInvite=z.strictObject({id:uuid,email:z.email().toLowerCase().refine(e=>e.endsWith('@atlib.jp')),
  name:z.string().trim().min(1).max(500),reason});
 export const staffStop=z.strictObject({id:uuid,cancelInvite:z.boolean(),reason});
@@ -30,6 +43,11 @@ export interface OperationalSetup{
  create(hash:string,tenant:string,input:z.infer<typeof serviceSetup>):Promise<{id:string}>;
  party(hash:string,tenant:string,input:z.infer<typeof partySetup>):Promise<{id:string}>;
  attach(hash:string,tenant:string,input:z.infer<typeof recipientSetup>):Promise<{id:string}>;
+ attachPerson(hash:string,tenant:string,input:z.infer<typeof personRecipientSetup>):Promise<{id:string}>;
+ personCandidates(hash:string,tenant:string,input:z.infer<typeof personRecipientSearch>):Promise<{id:string;name:string}[]>;
+ bindRecipients(hash:string,tenant:string,input:z.infer<typeof contractRecipientBind>):Promise<ContractRecipientBinding[]>;
+ contractRecipients(hash:string,tenant:string,input:z.infer<typeof contractRecipientQuery>):Promise<ContractRecipientOverview[]>;
+ revokeRecipientBinding(hash:string,tenant:string,input:z.infer<typeof contractRecipientRevoke>):Promise<boolean>;
  invite(hash:string,tenant:string,input:z.infer<typeof staffInvite>):Promise<{id:string}>;
  stop(hash:string,tenant:string,input:z.infer<typeof staffStop>):Promise<unknown>;
  provider(hash:string,tenant:string,input:z.infer<typeof providerSetup>):Promise<unknown>;
@@ -62,6 +80,30 @@ export class PgOperationalSetup implements OperationalSetup{
  async attach(hash:string,tenant:string,input:z.infer<typeof recipientSetup>){
   const x=recipientSetup.parse(input);return {id:await this.query<string>('select factact_private.setup_attach_recipient($1,$2,$3,$4,$5,$6) as value',
    [hash,tenant,x.serviceId,x.organizationId,x.recipientId,x.reason])};
+ }
+ async attachPerson(hash:string,tenant:string,input:z.infer<typeof personRecipientSetup>){
+  const x=personRecipientSetup.parse(input);return {id:await this.query<string>(
+   'select factact_private.setup_attach_person_recipient($1,$2,$3,$4,$5,$6) as value',
+   [hash,tenant,x.serviceId,x.personId,x.recipientId,x.reason])};
+ }
+ personCandidates(hash:string,tenant:string,input:z.infer<typeof personRecipientSearch>){
+  const x=personRecipientSearch.parse(input);return this.query<{id:string;name:string}[]>(
+   'select factact_private.setup_person_recipient_candidates($1,$2,$3,$4) as value',[hash,tenant,x.serviceId,x.query]);
+ }
+ contractRecipients(hash:string,tenant:string,input:z.infer<typeof contractRecipientQuery>){
+  const x=contractRecipientQuery.parse(input);
+  return this.query<ContractRecipientOverview[]>('select factact_private.setup_contract_recipient_overview($1,$2,$3,$4) as value',
+   [hash,tenant,x.serviceId,x.contractId]);
+ }
+ bindRecipients(hash:string,tenant:string,input:z.infer<typeof contractRecipientBind>){
+  const x=contractRecipientBind.parse(input);
+  return this.query<ContractRecipientBinding[]>('select factact_private.setup_bind_contract_recipients($1,$2,$3,$4,$5,$6) as value',
+   [hash,tenant,x.serviceId,x.contractId,JSON.stringify(x.bindings),x.reason]);
+ }
+ revokeRecipientBinding(hash:string,tenant:string,input:z.infer<typeof contractRecipientRevoke>){
+  const x=contractRecipientRevoke.parse(input);
+  return this.query<boolean>('select factact_private.setup_revoke_contract_recipient($1,$2,$3,$4,$5,$6) as value',
+   [hash,tenant,x.serviceId,x.contractId,x.bindingId,x.reason]);
  }
  async invite(hash:string,tenant:string,input:z.infer<typeof staffInvite>){
   const x=staffInvite.parse(input);return {id:await this.query<string>('select factact_private.setup_staff_invite($1,$2,$3,$4,$5,$6) as value',[hash,tenant,x.id,x.email,x.name,x.reason])};

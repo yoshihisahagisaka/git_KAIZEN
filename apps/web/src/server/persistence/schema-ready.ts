@@ -63,6 +63,13 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.contact_lifecycle_propose_session(text,uuid,uuid,uuid,uuid,text,integer,timestamptz,text,text,text)',
     'factact.contact_lifecycle_confirm_session(text,uuid,text)',
     'factact.contact_lifecycle_queue_session(text,uuid,uuid,text,integer,uuid)',
+    'factact.business_account_directory_session(text,text,integer,uuid)',
+    'factact.business_account_propose_session(text,uuid,uuid,uuid,uuid,jsonb)',
+    'factact.business_account_confirm_session(text,uuid,text)',
+    'factact.direct_person_contacts_session(text,uuid,uuid,uuid,uuid,boolean,uuid,integer)',
+    'factact_private.setup_contract_recipient_overview(text,uuid,uuid,uuid)',
+    'factact_private.setup_attach_person_recipient(text,uuid,uuid,uuid,uuid,text)',
+    'factact_private.portal_admin_list_scoped(text,uuid,uuid,uuid,text,text,text,uuid,integer)',
   ];
   const gate=await pool.query(`
     select name from unnest($1::text[]) as name

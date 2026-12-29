@@ -15,8 +15,8 @@ const eligible=`from factact.service_request_notifications n
  join factact.service_requests r on r.tenant_id=n.tenant_id and r.id=n.request_id
  join factact.service_request_channels ch on ch.tenant_id=r.tenant_id and ch.service_id=r.service_id and ch.contract_profile_id=r.contract_profile_id
   and ch.provider_party_id=r.provider_party_id and ch.partner_party_id=r.partner_party_id
- join factact.service_request_participants p on p.tenant_id=ch.tenant_id and p.service_id=ch.service_id and p.contract_profile_id=ch.contract_profile_id and p.actor_operator_id=n.recipient_operator_id
- join factact.operators o on o.tenant_id=p.tenant_id and o.id=p.actor_operator_id and o.status='ACTIVE'
+ left join factact.service_request_participants p on p.tenant_id=ch.tenant_id and p.service_id=ch.service_id and p.contract_profile_id=ch.contract_profile_id and p.actor_operator_id=n.recipient_operator_id
+ join factact.operators o on o.tenant_id=n.tenant_id and o.id=n.recipient_operator_id and o.status='ACTIVE'
  join factact.tenants t on t.id=r.tenant_id and t.status='ACTIVE'
  join factact.services sv on sv.tenant_id=r.tenant_id and sv.id=r.service_id and sv.status='ACTIVE'
  join factact.contract_profiles c on c.tenant_id=r.tenant_id and c.id=r.contract_profile_id and c.service_id=r.service_id
@@ -25,8 +25,14 @@ const eligible=`from factact.service_request_notifications n
  join factact.organizations pp on pp.tenant_id=r.tenant_id and pp.id=r.partner_party_id and pp.status='ACTIVE'
  where s.revoked_at is null and n.acknowledged_at is null and n.created_at>=s.created_at
  and n.created_at>=clock_timestamp()-interval '24 hours'
- and ch.enabled and p.enabled and p.can_read and (s.portal_device_id is null or p.party_role='PARTNER')
- and ((p.party_role='PROVIDER')=((r.direction='PARTNER_TO_PROVIDER')=(n.revision=0)))
+ and ch.enabled and (
+  (p.enabled and p.can_read and (s.portal_device_id is null or p.party_role='PARTNER')
+   and ((p.party_role='PROVIDER')=((r.direction='PARTNER_TO_PROVIDER')=(n.revision=0))))
+  or (s.portal_device_id is not null and r.contract_service_recipient_id is not null
+   and ((r.direction='PROVIDER_TO_PARTNER')=(n.revision=0))
+   and exists(select 1 from factact_private.portal_request_recipient_readers(
+    r.tenant_id,r.service_id,r.contract_profile_id,r.contract_service_recipient_id) q
+    where q.operator_id=n.recipient_operator_id)))
  and not exists(select 1 from factact.request_push_subscriptions other
   join lateral (select tenant_id,operator_id from factact_private.read_session(other.session_token_hash) where other.portal_device_id is null
   union all select tenant_id,operator_id from factact_private.read_portal_push_device(other.portal_device_id) where other.portal_device_id is not null) other_session on other_session.tenant_id=other.tenant_id and other_session.operator_id=other.actor_operator_id

@@ -3,6 +3,7 @@ import {api} from './api.js';
 type BadgeContext={
  serviceId:string;
  contractProfileId:string;
+ bindingId?:string;
 };
 
 type BadgeDevice={
@@ -65,17 +66,18 @@ export async function refreshRequestBadge(
  const current=++generation;
 
  try{
-  const unique=new Map(
-   contexts.map(c=>[
-    c.serviceId+':'+c.contractProfileId,c
-   ])
-  );
+  const legacy=new Set(contexts.filter(c=>!c.bindingId).map(c=>c.serviceId+':'+c.contractProfileId));
+  const unique=new Map(contexts.flatMap(c=>{
+   const contract=c.serviceId+':'+c.contractProfileId;
+   return c.bindingId&&legacy.has(contract)?[]:[[contract+':'+(c.bindingId??''),c] as const];
+  }));
 
   const counts=await Promise.all(
    Array.from(unique.values()).map(async c=>{
     const query=new URLSearchParams({
      serviceId:c.serviceId,
-     contractProfileId:c.contractProfileId
+     contractProfileId:c.contractProfileId,
+     ...(c.bindingId?{bindingId:c.bindingId}:{})
     });
 
     const data=await api<{unread:number}>(
