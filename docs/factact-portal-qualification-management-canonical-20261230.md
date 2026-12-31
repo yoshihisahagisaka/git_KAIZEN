@@ -139,4 +139,39 @@ Merge、Cloud Run配備・Traffic切替、Hosted Migration、IAM・Secret・DNS�
 - 受入D: 既存企業/新規企業、既存個人/新規個人のCSV/TSV/1件登録 → 認可済み照合・申請 → 別Actor確認 → 選択契約への明示一括確定 → 電話/アカウントと必要時だけ別資格付与。1,000件相当の合成プレビュー、既存5000/2MiB境界、ページ/10件制限、重複/曖昧候補/無効行/別契約・別tenant/未所属/不明結果を安全表示。Registry正本重複・自動資格/SMTPなし。取込完了後の検索・更新、契約切替で旧自動移行なし。社員番号・追加連絡先の保留表示を確認。
 - 既存の第5節の全受入条件も維持し、通常5ゲート（Typecheck, Unit, Golden, Build, Browser）、git diff --check、Commit/Push、remote HEAD/Tree照合、Push CI/PR CI SUCCESS、PR #211最終証跡登録まで一括実施。ソース/隔離受入の完了までであり、Image再Build/Scan、Registry/Hosted Migration/Deploy/Traffic/実メール/Push/一般公開/Merge/new digestリスク受容は禁止。PR #209の固定基準・配備・SECURITY_NO_GOを保持。独立ユーザーの実機操作が必要な場合のみOwnerへ具体手順を報告。部分PASSで終了せず、承認範囲で継続する。
 
+
+### 7.6 契約書フォルダURLの列ACL（設計統括確定）
+固定Commit `32346b744adf8f30399eea2d325ebb62d110a20e` に対する実装担当の非SUPERUSER隔離Golden報告と原本を確認。既存 `20260909000100_platform_baseline.sql` は factact_runtime に factact.services のテーブル単位SELECTを付与する。URL列追加だけでは同一tenantのRuntimeによる直接取得を防げない。これは7.2の既存「管理RPC限定」要件を実現するための必要差分であり、閲覧権限の拡張ではない。別テーブル・新Role・新認可モデルを作らず、以下の列ACL化を承認する。
+
+追加Migrationの同一トランザクションで、旧81適用済みの実際のservices列集合およびgrantor/role membershipを照合したうえで、既存列の権限を保存してからテーブル単位SELECTを取り消す。URL列の公開期間を作らない。固定基準のbaselineにある8列は以下のとおり（追加Migrationの直前にも厳密照合）。実行者は既存Migration owner/ACL確定手順を流用し、SUPERUSER/BYPASSRLSをRuntimeへ付与しない。
+
+```sql
+-- 既存8列に対する参照権限を維持。新規列は含めない。
+GRANT SELECT (id, tenant_id, organization_id, service_model_code,
+              name, status, created_at, updated_at)
+ON TABLE factact.services TO factact_runtime;
+REVOKE SELECT ON TABLE factact.services FROM factact_runtime;
+-- 新規列の参照・更新を許すのは既存の限定管理executor。
+GRANT SELECT (contract_folder_url), UPDATE (contract_folder_url)
+ON TABLE factact.services TO factact_setup_executor;
+```
+
+既存の正当な列権限は取り消さない。PUBLIC/間接メンバーシップ/他の実行roleを含むテーブルSELECT経路がURL列の参照を許していないことを実効ACLで確認し、servicesに対して既存の同等列集合のみを保持する必要最小限の補正を行う。既存の限定executorの他列権限は一切拡張しない。既存内部/Portal Runtimeから管理executorへのSET ROLE, INHERIT, owner/BYPASSRLS等の経路は認めない。URLを返す唯一の業務経路は7.2の管理RPC（既存セッション・tenant・管理者認可・固定search_path）。RuntimeにはこのRPCへの既存方式のEXECUTEだけ、Portal Runtime/PUBLICにはEXECUTEもURL列アクセスも不可。
+
+実装箇所を原本で確認済み：`apps/web/src/server/persistence/join-repository.ts` の service(id) と services()（それぞれ42/113行、固定基準）。下記2箇所のみを同じ既存列の明示projectionに変更し、従来の型・順序・条件を保持する。
+```ts
+service(id: string) {
+  return this.one<Service>('select id, tenant_id, organization_id, service_model_code, name, status, created_at, updated_at from factact.services where id=$1', [id]);
+}
+services() {
+  return this.many<Service>("select id, tenant_id, organization_id, service_model_code, name, status, created_at, updated_at from factact.services where status='ACTIVE' order by name,id");
+}
+```
+他ソース/SQL関数/ビュー/テストにservices由来の全行投影（s.*, row_to_json(s), to_jsonb(s), composite return等）があれば、既存の認可・返却項目を維持する明示列へ最小補正し、URLを含めない。関係ないSELECT *は変更しない。既存81 Migrationは変更禁止。新規関数・既存関数の必要な限定差分だけを追加Migrationに含め、既存ACL manifest/Runner/Postflightの期待値をテーブルSELECTから固定8列SELECTへ厳密更新する。表ACLの検査のみで成功扱いせず、実効列ACLを固定検証する。FORCE RLS 62/62、既存の他table/role/ACLは保持。
+
+既存非SUPERUSER隔離Goldenに必要差分だけ追加：
+- factact_runtime下で上記8列のSELECT・従来の service(id)/services()・既存業務経路成功、`has_table_privilege('factact_runtime','factact.services','SELECT')=false`、各旧列の has_column_privilege SELECT=true、contract_folder_url の SELECT/UPDATE=false（PUBLIC/継承を含む）。
+- 同一tenantの実データを合成fixtureに設定し、直接SELECT contract_folder_url、SELECT *、全行JSON投影等のURL取得がSQLSTATE 42501。Portal RuntimeもURL参照/更新と管理RPC拒否。既存RLS別tenant拒否を維持。独立した認可済み管理セッション経由のget/set/取消は成功、非管理者・他tenantは拒否。業務API/Portal/通常ログ/監査にURLが含まれない。テスト用URLは合成文字列のみ。
+- Migration replay/no-op、固定manifest・ACL一致、既存Goldenおよび通常5ゲート。既存のローカル差分を保持し、今回のACL差分を最終統合へ組み込む。未完了の第7節全体を継続し、全PASS後のみCommit/Push/remote照合/CI/最終証跡。Hosted変更、Merge、配備、再Image Build/Scanは禁止、SECURITY_NO_GO維持。
+
 状態：設計承認・Git記録。コード実装、検証および環境反映の完了を意味しない。
