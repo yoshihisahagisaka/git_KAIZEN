@@ -64,7 +64,10 @@ describe('FACTACT Core V1 integrated Registry / JOIN / Device gate',()=>{
       const migrations=(await readdir('supabase/migrations'))
         .filter(name=>/^\d+.*\.sql$/u.test(name)).sort();
       expect(migrations).toHaveLength(82);
-      expect(migrations.at(-1)).toBe('20261227000400_direct_person_contacts.sql');
+      expect(migrations.slice(-2)).toEqual([
+        '20261227000400_direct_person_contacts.sql',
+        '20261231000100_portal_qualification_management.sql',
+      ]);
       expect((await isolated.admin.query(`select rolsuper,rolbypassrls from pg_roles
         where rolname='factact_migrator'`)).rows)
         .toEqual([{rolsuper:false,rolbypassrls:false}]);
