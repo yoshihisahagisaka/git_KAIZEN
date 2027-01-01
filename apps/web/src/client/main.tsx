@@ -53,6 +53,10 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
   const [session, setSession] = useState<BrowserSession | null>(null);
   const [external,setExternal]=useState(false);
   const [portalAdmin,setPortalAdmin]=useState(false);
+  const [managementService,setManagementService]=useState('');
+  const [managementContract,setManagementContract]=useState('');
+  const [managementRevision,setManagementRevision]=useState(0);
+  useEffect(()=>{setManagementService('');setManagementContract('');},[session?.operator.tenantId,session?.operator.id]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   useEffect(()=>{
@@ -128,10 +132,15 @@ function App({initialCti}:{initialCti:CtiReceptionHint|null}) {
       {!external&&<SessionContextPicker key={`${session.operator.tenantId}:${session.operator.id}`} session={session} onSwitch={switchContext}/>}
       <button className="secondary" onClick={() => void logout()}>ログアウト</button></div>
       <RequestEntryPoint key={`requests:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken} portalOnly={external||portalPath||session.operator.requestPortalOnly===true} initialId={/^\/requests\/([0-9a-f-]{36})$/i.exec(window.location.pathname)?.[1]??null}>
-      {!internalScoped&&!external&&session.operator.readAuthorityMode==='SCOPED'&&session.operator.requestPortalOnly!==true&&<OperationalSetupUI key={`setup:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}/>}
+      {!internalScoped&&!external&&session.operator.readAuthorityMode==='SCOPED'&&session.operator.requestPortalOnly!==true&&<OperationalSetupUI key={`setup:${session.operator.tenantId}:${session.operator.id}`} csrf={session.csrfToken}
+        sharedService={managementService} onServiceChange={service=>{setManagementService(service);setManagementContract('');}}
+        sharedContract={managementContract} onContractChange={setManagementContract}
+        onSetupChange={()=>setManagementRevision(value=>value+1)}/>}
       {!internalScoped&&<OperatorPolicyAdminUI key={`policy:${session.operator.tenantId}:${session.operator.id}`}
         csrf={session.csrfToken}/>}
-      {!internalScoped&&!external&&portalAdmin&&<PortalAdminUI csrf={session.csrfToken}/>}
+      {!internalScoped&&!external&&portalAdmin&&<PortalAdminUI key={managementService+':'+managementContract}
+        csrf={session.csrfToken} sharedService={managementService}
+        sharedContract={managementContract} setupRevision={managementRevision}/>}
       {session.operator.readAuthorityMode==='INTERNAL_V1' && session.operator.roles.includes('ADMIN')&&
        <ProcedurePageAdmin key={`procedure:${session.operator.tenantId}:${session.operator.id}`}
         csrf={session.csrfToken}/>}

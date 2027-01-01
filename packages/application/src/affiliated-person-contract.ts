@@ -1,5 +1,5 @@
 export interface AffiliatedPersonInput {
- requestId:string;serviceId:string;organizationId:string;displayName:string;email:string|null;
+ requestId:string;serviceId:string;contractProfileId?:string|undefined;organizationId:string;displayName:string;email:string|null;
  lifecycleStatus:'JOINING'|'ACTIVE';distinctPersonConfirmed:boolean;sourceLabel:string;reason:string;
 }
 export interface AffiliatedPersonQueueItem {

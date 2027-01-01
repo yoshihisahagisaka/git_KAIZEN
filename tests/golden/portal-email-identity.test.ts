@@ -57,14 +57,53 @@ beforeAll(async()=>{
 afterAll(async()=>{await pool?.end();await db?.close();},60_000);
 describe('external portal: existing session/request/push contract on PostgreSQL 17, no SUPERUSER migration',()=>{
  it('matches the fixed manifest and exact new Role/ACL ledger, denying Google and internal access',async()=>{
-  expect((await verifyMigrationManifest('scripts/cloud-sql-migration-manifest.json','supabase/migrations')).versions).toHaveLength(81);
+  expect((await verifyMigrationManifest('scripts/cloud-sql-migration-manifest.json','supabase/migrations')).versions).toHaveLength(82);
   const ledger=await readAclLedger('scripts/cloud-sql-migration-acl-ledger.json');
-  const c=await db.migrator.connect();try{expect(await installedReadback(c,ledger,'INSTALLED_81')).toMatchObject({forceRls:62,executorFunctions:64,runtimeRpcs:36,portalExecutorFunctions:23,portalRuntimePolicies:11,setupExecutorFunctions:18,setupPolicies:15});}finally{c.release();}
+  const c=await db.migrator.connect();try{expect(await installedReadback(c,ledger,'INSTALLED_82')).toMatchObject({forceRls:62,executorFunctions:68,runtimeRpcs:37,portalExecutorFunctions:28,portalRuntimePolicies:11,setupExecutorFunctions:22,setupPolicies:15,serviceFolderAcl:true});}finally{c.release();}
   await expect(pool.query('select * from factact.work')).rejects.toMatchObject({code:'42501'});
   await expect(pool.query('select * from factact_private.portal_devices')).rejects.toMatchObject({code:'42501'});
   await expect(pool.query('select factact_private.portal_admin_list($1,$2)',[ownerHash,tenant])).rejects.toMatchObject({code:'42501'});
   await expect(db.runtime.query('select * from factact_private.portal_admin_list($1,$2)',[ownerHash,otherTenant])).rejects.toMatchObject({code:'42501'});
   await expect(pool.query('select factact_private.create_verified_session($1,$2,$3,$4,$5,$6)',[hash('bad'),tenant,owner,'csrf',issuer,ownerSubject])).rejects.toMatchObject({code:'42501'});
+ });
+ it('projects only current contract qualifications and persists explicit partner invitation flags',async()=>{
+  const op=id(),identityId=id(),address='projection-only@example.invalid';
+  await db.runtime.query('select factact_private.portal_admin_invite_partner($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+   [ownerHash,tenant,op,identityId,address,'Projection Only',service,contract,true,false]);
+  const personSearch='select * from factact_private.portal_admin_qualification_people($1,$2,$3,$4,$5)';
+  const query=`select * from factact_private.portal_admin_qualification_views(
+    $1,$2,$3,$4,$5,$6,'ALL','ALL','',null,26) as q(identity_id uuid,display_name text,email text,identity_state text,
+    service_id uuid,service_name text,contract_profile_id uuid,partner_name text,party_role text,recipient_id uuid,
+    recipient_name text,binding_id uuid,qualification_id uuid,can_read boolean,can_create boolean,can_respond boolean,
+    usable boolean,qualification_state text,effective_until timestamptz,row_key text)`;
+  expect((await db.runtime.query(personSearch,[ownerHash,tenant,address,null,26])).rows)
+   .toEqual([expect.objectContaining({identity_id:identityId,identity_state:'INVITED'})]);
+  const person=(await db.runtime.query(query,[ownerHash,tenant,identityId,null,null,null])).rows;
+  const contractPage=(await db.runtime.query(query,[ownerHash,tenant,null,service,contract,null])).rows;
+  expect(person).toEqual([expect.objectContaining({identity_id:identityId,party_role:'CONTRACT_PARTNER',
+   can_read:true,can_create:true,can_respond:false,usable:false})]);
+  expect(contractPage).toEqual(person);
+  await expect(pool.query(personSearch,[ownerHash,tenant,address,null,26])).rejects.toMatchObject({code:'42501'});
+  await db.admin.query("update factact_private.portal_identities set status='ACTIVE',activated_at=now() where id=$1",[identityId]);
+  const setPartner='select factact_private.portal_admin_set_partner($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) as changed';
+  const permissionRequest=[ownerHash,tenant,id(),service,contract,identityId,true,false,true,true,'Synthetic updated flags'];
+  expect((await db.runtime.query(setPartner,permissionRequest)).rows).toEqual([{changed:true}]);
+  expect((await db.runtime.query(setPartner,permissionRequest)).rows).toEqual([{changed:false}]);
+  await expect(db.runtime.query(setPartner,[...permissionRequest.slice(0,-1),'Conflicting reason']))
+   .rejects.toMatchObject({code:'23505'});
+  const stop=[ownerHash,tenant,id(),service,contract,identityId,true,false,false,false,'Synthetic stop'];
+  expect((await db.runtime.query(setPartner,stop)).rows).toEqual([{changed:true}]);
+  expect((await db.runtime.query(query,[ownerHash,tenant,identityId,null,null,null])).rows)
+   .toEqual([expect.objectContaining({identity_id:identityId,identity_state:'ACTIVE',can_respond:true,usable:false})]);
+  await db.admin.query("update factact.service_request_channels set enabled=false where contract_profile_id=$1",[contract]);
+  try{
+   expect((await db.runtime.query(personSearch,[ownerHash,tenant,address,null,26])).rows).toEqual([]);
+   await expect(db.runtime.query(query,[ownerHash,tenant,identityId,null,null,null])).rejects.toMatchObject({code:'42501'});
+   await expect(db.runtime.query(query,[ownerHash,tenant,null,service,contract,null])).rejects.toMatchObject({code:'42501'});
+  }finally{
+   await db.admin.query("update factact.service_request_channels set enabled=true where contract_profile_id=$1",[contract]);
+   await db.runtime.query('select factact_private.portal_admin_revoke($1,$2,$3)',[ownerHash,tenant,identityId]);
+  }
  });
  it('invite → OTP → scope → push → resume → revoke and logout, no real network',async()=>{
   await invite(partner,subject,email,service,contract);await invite(otherPartner,otherSubject,otherEmail,otherService,otherContract);

@@ -58,6 +58,7 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact.contact_add_directory_session(text,text,integer,uuid)',
     'factact.contact_add_queue_session(text,uuid,uuid,text,integer,uuid)',
     'factact.affiliated_person_propose_session(text,uuid,uuid,uuid,text,text,text,boolean,text,text)',
+    'factact.affiliated_person_propose_for_contract_session(text,uuid,uuid,uuid,uuid,text,text,text,boolean,text,text)',
     'factact.affiliated_person_confirm_session(text,uuid,text)',
     'factact.affiliated_person_queue_session(text,uuid,uuid,text,integer,uuid)',
     'factact.contact_lifecycle_propose_session(text,uuid,uuid,uuid,uuid,text,integer,timestamptz,text,text,text)',
@@ -70,6 +71,12 @@ export async function assertSchemaReady(pool: Pool): Promise<void> {
     'factact_private.setup_contract_recipient_overview(text,uuid,uuid,uuid)',
     'factact_private.setup_attach_person_recipient(text,uuid,uuid,uuid,uuid,text)',
     'factact_private.portal_admin_list_scoped(text,uuid,uuid,uuid,text,text,text,uuid,integer)',
+    'factact_private.setup_contract_folder(text,uuid,uuid)',
+    'factact_private.setup_set_contract_folder(text,uuid,uuid,text,text)',
+    'factact_private.portal_admin_qualification_people(text,uuid,text,uuid,integer)',
+    'factact_private.portal_admin_qualification_views(text,uuid,uuid,uuid,uuid,uuid,text,text,text,text,integer)',
+    'factact_private.portal_admin_invite_partner(text,uuid,uuid,uuid,text,text,uuid,uuid,boolean,boolean)',
+    'factact_private.portal_admin_set_partner(text,uuid,uuid,uuid,uuid,uuid,boolean,boolean,boolean,boolean,text)',
   ];
   const gate=await pool.query(`
     select name from unnest($1::text[]) as name

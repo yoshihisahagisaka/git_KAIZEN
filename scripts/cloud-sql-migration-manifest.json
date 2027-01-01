@@ -82,6 +82,7 @@
     {"file":"20261227000100_contract_service_recipients.sql","sha256":"b09095f094708797670f0228ccc6287cfa8d19c8300e9fed2af47be83feab43c"},
     {"file":"20261227000200_business_account_storage.sql","sha256":"1aafed8a1f48e9a29c3841149cfd9d7685acf03d8a33d121aeeffe7330fa737e"},
     {"file":"20261227000300_portal_recipient_qualifications.sql","sha256":"302e73917b407c087a15f34437ea30354ca6ae06f033e42e006e26677a4c7932"},
-    {"file":"20261227000400_direct_person_contacts.sql","sha256":"2a70fa49a3beb9667b2d9734f2a8102504aed4b04ef24412c50b7db2323e36d1"}
+    {"file":"20261227000400_direct_person_contacts.sql","sha256":"2a70fa49a3beb9667b2d9734f2a8102504aed4b04ef24412c50b7db2323e36d1"},
+    {"file":"20261231000100_portal_qualification_management.sql","sha256":"5b112d254364e3973aa29f5d812f88221a2153289e5513648f36bff8075cbcd6"}
   ]
 }

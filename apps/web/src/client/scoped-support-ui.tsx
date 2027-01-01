@@ -216,6 +216,7 @@ export function ScopedSupportUI({csrf,initialCti=null,internalWorkspace=false,po
   const [policyAvailable,setPolicyAvailable]=useState(false);
   const [portalAvailable,setPortalAvailable]=useState(false);
   const [adminService,setAdminService]=useState('');
+  const [adminContract,setAdminContract]=useState('');
   const [adminSetupRevision,setAdminSetupRevision]=useState(0);
   const adminAvailable=setupAvailable||policyAvailable||(portalAdmin&&portalAvailable);
   useEffect(()=>{if(view==='admin'&&!adminAvailable)setView('work');},[view,adminAvailable]);
@@ -502,10 +503,13 @@ export function ScopedSupportUI({csrf,initialCti=null,internalWorkspace=false,po
       {internalWorkspace&&<section className="workspace-utility workspace-administration" hidden={!show('admin')} aria-label="管理メニュー">
         <h2>管理メニュー</h2>
         <OperationalSetupUI csrf={csrf} onAvailabilityChange={setSetupAvailable} sharedService={adminService}
-          onServiceChange={setAdminService} onSetupChange={()=>setAdminSetupRevision(value=>value+1)}/>
+          onServiceChange={value=>{setAdminService(value);setAdminContract('');}}
+          sharedContract={adminContract} onContractChange={setAdminContract}
+          onSetupChange={()=>setAdminSetupRevision(value=>value+1)}/>
         <OperatorPolicyAdminUI csrf={csrf} onAvailabilityChange={setPolicyAvailable}/>
-        {portalAdmin&&<PortalAdminUI csrf={csrf} onAvailabilityChange={setPortalAvailable} sharedService={adminService}
-          onServiceChange={setAdminService} setupRevision={adminSetupRevision}/>}
+        {portalAdmin&&<PortalAdminUI key={adminService+':'+adminContract} csrf={csrf}
+          onAvailabilityChange={setPortalAvailable} sharedService={adminService}
+          sharedContract={adminContract} setupRevision={adminSetupRevision}/>}
       </section>}
       {show('work')&&error&&<p role="alert">{error}</p>}
       <div className="scoped-support-panels" hidden={!show('work')}>

@@ -22,8 +22,8 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
   beforeAll(async()=>{db=await testDatabase({migrationAsNonSuperuser:true});},60_000);
   afterAll(async()=>{await db?.close();},60_000);
 
-  it('applies all 81 migrations with a non-superuser and leaves exact startup boundaries',async()=>{
-    expect(await aclSummary(db)).toEqual({owned:64,public_execute:0,runtime_execute:36});
+  it('applies all 82 migrations with a non-superuser and leaves exact startup boundaries',async()=>{
+    expect(await aclSummary(db)).toEqual({owned:68,public_execute:0,runtime_execute:37});
     await assertRuntimeRole(db.runtime);
     await assertOidcSessionMinterRole(db.oidc);
     await assertSchemaReady(db.runtime);
@@ -73,6 +73,18 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
         '20261227000300_portal_recipient_qualifications.sql',
         '20261227000400_direct_person_contacts.sql',
       ])await legacy.migrator.query(await readFile(`supabase/migrations/${name}`,'utf8'));
+      const ledger=await readAclLedger('scripts/cloud-sql-migration-acl-ledger.json');
+      const client=await legacy.migrator.connect();
+      try{
+        const before=await installedReadback(client,ledger,'BASELINE_81');
+        const sql=await readFile('supabase/migrations/20261231000100_portal_qualification_management.sql','utf8');
+        expect(sql.match(/^commit;$/gmu)).toHaveLength(1);
+        await expect(client.query(sql.replace(/^commit;$/mu,'select 1/0;\ncommit;'))).rejects.toMatchObject({code:'22012'});
+        await client.query('rollback');
+        expect(await installedReadback(client,ledger,'BASELINE_81')).toEqual(before);
+        await client.query(sql);
+        expect(await installedReadback(client,ledger,'INSTALLED_82')).toMatchObject({forceRls:62,serviceFolderAcl:true});
+      }finally{client.release();}
       await assertSchemaReady(legacy.runtime);
       // On the complete schema, the original Device Session gate must still
       // reject a PUBLIC EXECUTE regression on an existing Session wrapper.
@@ -83,7 +95,7 @@ describe('D2-C Executor function ACL atomic finalization',()=>{
       }finally{
         await legacy.admin.query('revoke execute on function factact.device_record_observation_session(text,jsonb) from public');
       }
-      expect(await aclSummary(legacy)).toEqual({owned:64,public_execute:0,runtime_execute:36});
+      expect(await aclSummary(legacy)).toEqual({owned:68,public_execute:0,runtime_execute:37});
       await assertSchemaReady(legacy.runtime);
     }finally{await legacy.close();}
   },60_000);

@@ -152,6 +152,27 @@ describe('B3a standalone affiliated Person adoption',()=>{
   const {rows}=await withTenant(db.runtime,ids.tenant,c=>c.query<{id:string}>('select factact.affiliated_person_confirm_session($1,$2,$3) id',[hash,changeId,summary]));
   return rows[0]!.id;
  };
+ it('requires a selected contract and independent service-scoped approval for contract-party imports',async()=>{
+  await db.admin.query('update factact.services set organization_id=$2 where id=$1',[ids.service,otherOrg]);
+  const registry=(operator:string,operations:string[])=>db.admin.query(`insert into factact.scoped_actor_grants
+   (id,tenant_id,actor_operator_id,service_id,contract_profile_id,scope_kind,object_kind,operations,effective_from,issued_by_operator_id)
+   values($1,$2,$3,$4,$5,'SERVICE','REGISTRY',$6,now()-interval '1 day',$7)`,
+   [randomUUID(),ids.tenant,operator,ids.service,ids.contract,operations,ids.operator]);
+  await registry(proposer,['READ','CREATE']);await registry(reviewer,['READ','REVIEW','APPROVE']);
+  const insert=(contract:string,requestId:string)=>withTenant(db.runtime,ids.tenant,c=>c.query<{id:string}>(
+   'select factact.affiliated_person_propose_for_contract_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) as id',
+   [pHash,requestId,ids.service,contract,otherOrg,'Synthetic contract employee',null,'ACTIVE',false,'Synthetic CSV','Import']));
+  await expect(proposePerson('Outside legacy path',{organizationId:otherOrg})).rejects.toMatchObject({code:'42501'});
+  const requestId=randomUUID();
+  await expect(insert(randomUUID(),requestId)).rejects.toMatchObject({code:'42501'});
+  const change=(await insert(ids.contract,requestId)).rows[0]!.id;
+  await expect(confirmPerson(change,pHash)).rejects.toMatchObject({code:'42501'});
+  await expect(confirmPerson(change)).resolves.toBe(change);
+  const source=(await db.admin.query(
+   'select r.service_recipient_id,p.organization_id from factact.affiliated_person_add_requests r join factact.people p on p.id=r.target_person_id where r.id=$1',
+   [requestId])).rows;
+  expect(source).toEqual([{service_recipient_id:null,organization_id:otherOrg}]);
+ });
  it('creates multiple affiliated people without phone, Work, Service Recipient or login account; reuses existing contact addition',async()=>{
   const requestId=randomUUID();
   const baseline=(await db.admin.query('select count(*)::int n from factact.people')).rows[0].n;

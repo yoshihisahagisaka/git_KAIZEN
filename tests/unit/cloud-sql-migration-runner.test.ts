@@ -116,8 +116,8 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     await expect(readAclLedger(changed)).rejects.toThrow('MIGRATION_GATE_ACL_LEDGER_HASH_MISMATCH');
   });
 
-  it('accepts only EMPTY, the exact 77 baseline, or the exact 81 installation',async()=>{
-    const versions=Array.from({length:81},(_,index)=>String(index+1).padStart(14,'0'));
+  it('recognizes the exact empty, 77, 81 and 82 histories',async()=>{
+    const versions=Array.from({length:82},(_,index)=>String(index+1).padStart(14,'0'));
     const database=(history:string[],residue={partial:false})=>{
       return {query:async(sql:string)=>{
         if(sql.includes('to_regclass'))return {rows:[{present:history.length>0}]};
@@ -134,7 +134,11 @@ describe('Cloud SQL migration runner fail-closed gate',()=>{
     await expect(readDatabaseState(database(versions.slice(0,77)) as never,versions))
       .resolves.toMatchObject({state:'BASELINE_77'});
     await expect(readDatabaseState(database(versions) as never,versions))
-      .resolves.toMatchObject({state:'INSTALLED_81'});
+      .resolves.toMatchObject({state:'INSTALLED_82'});
+    await expect(readDatabaseState(database(versions.slice(0,81)) as never,versions))
+      .resolves.toMatchObject({state:'BASELINE_81'});
+    await expect(readDatabaseState(database(versions.slice(0,81),{partial:true}) as never,versions))
+      .rejects.toThrow('MIGRATION_GATE_QUALIFICATION_PARTIAL_STATE');
     await expect(readDatabaseState(database(versions.slice(0,77),{partial:true}) as never,versions))
       .rejects.toThrow('MIGRATION_GATE_RECIPIENT_PARTIAL_STATE');
     const swapped=versions.slice(0,77);swapped[76]='99999999999999';

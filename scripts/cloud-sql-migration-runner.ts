@@ -12,10 +12,10 @@ const EXPECTED={
   connectionName:'pj-factact:asia-northeast1:factact-staging-pg17',
   applicationCommit:'fd6bdfa356d12925c503cad79f062b13e56ffdf0',
   applicationTree:'cfd67d56aa05b875f6ac549a89b63ef8518acef8',
-  cliVersion:'3.5.0',migrationCount:81,baselineMigrationCount:77,forceRls:57,
+  cliVersion:'3.5.0',migrationCount:82,baselineMigrationCount:77,forceRls:57,
   executorFunctions:49,runtimeRpcs:27,identityExecutorFunctions:10,grantExecutorFunctions:4,
-  manifestSha256:'ef1e955cbea9d56693722b2ff6506dbd6f1baea9da5b7b0ca8c2cfc5750cfa9b',
-  aclLedgerSha256:'0dc86d1e57a2bd662a44c8fa93eb4a3344eae6a64dc847671aebf2d11ddbb0c1',
+  manifestSha256:'1932b8dec231ada9ba9d0bb9db4b82bd9f6bb4dbae5028b33d0323d39306be31',
+  aclLedgerSha256:'e61a88ebe4201cd762b3f25c7b7800c55ffe8178cb7d3f9ff419b7cbd4488923',
 } as const;
 const RUNNER_ROOT=dirname(fileURLToPath(import.meta.url));
 const FIXED_PATHS={manifest:resolve(RUNNER_ROOT,'scripts/cloud-sql-migration-manifest.json'),
@@ -38,6 +38,7 @@ interface RecipientReleaseAcl extends BusinessAcl{
 interface AclLedger extends BusinessAcl{
   identityExecutor:IdentityExecutorLedger;grantExecutor:Omit<IdentityExecutorLedger,'oidcExecute'>;portalExecutor:PortalRoleLedger;portalRuntime:PortalRoleLedger;setupExecutor:PortalRoleLedger;
   installed81:RecipientReleaseAcl;
+  installed82:RecipientReleaseAcl&{serviceColumns:string[];restrictedServiceRoles:string[]};
 }
 export interface RunnerConfig{
   mode:'preflight'|'apply';environment:'hosted'|'isolated';databaseUrl:URL;password:string;
@@ -140,7 +141,10 @@ export async function readAclLedger(path:string){
     value.installed81?.executorFunctions.length!==64||value.installed81.runtimeRpcSignatures.length!==36||
     value.installed81.portalExecutor.functions.length!==23||value.installed81.portalExecutor.policies.length!==10||
     value.installed81.portalRuntime.functions.length!==0||value.installed81.portalRuntime.policies.length!==11||
-    value.installed81.setupExecutor.functions.length!==18||value.installed81.setupExecutor.policies.length!==15)
+    value.installed81.setupExecutor.functions.length!==18||value.installed81.setupExecutor.policies.length!==15||
+    value.installed82?.portalExecutor.functions.length!==28||value.installed82.setupExecutor.functions.length!==22||
+    value.installed82.executorFunctions.length!==68||value.installed82.runtimeRpcSignatures.length!==37||
+    value.installed82.serviceColumns.length!==8||value.installed82.restrictedServiceRoles.length!==10)
     throw Error('MIGRATION_GATE_ACL_LEDGER_INVALID');
   return value;
 }
@@ -237,7 +241,14 @@ export async function readDatabaseState(client:PoolClient,versions:string[]){
     return {state:'BASELINE_77' as const,history};
   }
   if(history.length===versions.length&&history.every((version,index)=>version===versions[index]))
-    return {state:'INSTALLED_81' as const,history};
+    return {state:'INSTALLED_82' as const,history};
+  if(history.length===versions.length-1&&history.every((version,index)=>version===versions[index])){
+    const added=(await client.query(`select exists(select 1 from pg_attribute
+      where attrelid='factact.services'::regclass and attname='contract_folder_url' and not attisdropped)
+      or to_regprocedure('factact_private.portal_qualification_projection(text,uuid)') is not null as partial`)).rows[0];
+    if(added?.partial!==false)throw Error('MIGRATION_GATE_QUALIFICATION_PARTIAL_STATE');
+    return {state:'BASELINE_81' as const,history};
+  }
   throw Error('MIGRATION_GATE_HISTORY_MISMATCH');
 }
 
@@ -401,8 +412,8 @@ async function grantReadback(client:PoolClient,ledger:AclLedger){
     grantPolicies:policies.length};
 }
 
-export async function portalReadback(client:PoolClient,ledger:AclLedger,includeSetup=false,includeRecipients=false){
-  const specs=includeRecipients?ledger.installed81:ledger;
+export async function portalReadback(client:PoolClient,ledger:AclLedger,includeSetup=false,includeRecipients=false,includeViews=false){
+  const specs=includeViews?ledger.installed82:includeRecipients?ledger.installed81:ledger;
   for(const spec of [specs.portalExecutor,specs.portalRuntime,...(includeSetup?[specs.setupExecutor]:[])]){
     const role=spec.role,login=role==='factact_portal_runtime';
     const catalog=(await client.query(`select r.rolcanlogin=$2 and not r.rolsuper and not r.rolbypassrls
@@ -429,8 +440,9 @@ export async function portalReadback(client:PoolClient,ledger:AclLedger,includeS
       'factact_private.portal_admin_invite(text,uuid,uuid,uuid,text,text,uuid,uuid,uuid)',
       'factact_private.portal_admin_list(text,uuid)','factact_private.portal_admin_revoke(text,uuid,uuid)',
       'factact_private.read_portal_push_device(uuid)'];
+    const views=includeViews?ledger.installed82:ledger.installed81;
     const expectedInternal=new Set(includeRecipients&&role!=='factact_portal_runtime'
-      ?(setup?ledger.installed81.setupExecutor.internal:ledger.installed81.portalExecutor.internal):baselineInternal);
+      ?(setup?views.setupExecutor.internal:views.portalExecutor.internal):baselineInternal);
     const same=(actual:string[],expected:string[])=>JSON.stringify(actual.sort())===JSON.stringify([...expected].sort());
     if(!same(functions.map(x=>x.signature),spec.functions)||functions.some(x=>!x.prosecdef||
       !x.proconfig?.includes('search_path=pg_catalog')||x.public_execute||x.oidc_execute!==(x.signature===expectedOidc)||x.migrator_execute||
@@ -467,11 +479,34 @@ export async function portalReadback(client:PoolClient,ledger:AclLedger,includeS
   return {portalExecutorFunctions:specs.portalExecutor.functions.length,portalRuntimePolicies:specs.portalRuntime.policies.length,
     ...(includeSetup?{setupExecutorFunctions:specs.setupExecutor.functions.length,setupPolicies:specs.setupExecutor.policies.length}:{})};
 }
-export async function installedReadback(client:PoolClient,ledger:AclLedger,state:'BASELINE_77'|'INSTALLED_81'){
-  const includeRecipients=state==='INSTALLED_81';
-  const business=await businessReadback(client,includeRecipients?ledger.installed81:ledger,includeRecipients);
+export async function installedReadback(client:PoolClient,ledger:AclLedger,state:'BASELINE_77'|'BASELINE_81'|'INSTALLED_82'){
+  const includeRecipients=state!=='BASELINE_77',includeViews=state==='INSTALLED_82';
+  const business=await businessReadback(client,includeViews?ledger.installed82:includeRecipients?ledger.installed81:ledger,includeRecipients);
   const prior={...business,...await identityReadback(client,ledger),...await grantReadback(client,ledger)};
-  return {...prior,...await portalReadback(client,ledger,true,includeRecipients)};
+  const portal=await portalReadback(client,ledger,true,includeRecipients,includeViews);
+  if(!includeViews)return {...prior,...portal};
+  const acl=ledger.installed82;
+  const serviceAcl=(await client.query(`select
+   not exists(select 1 from unnest($1::text[]) r where
+    has_column_privilege(r,'factact.services','contract_folder_url','SELECT,UPDATE')) as folder_private,
+   not exists(select 1 from unnest($2::text[]) r where
+    has_table_privilege(r,'factact.services','SELECT')
+    or exists(select 1 from unnest($3::text[]) c where not has_column_privilege(r,'factact.services',c,'SELECT'))) as old_columns,
+   has_column_privilege('factact_setup_executor','factact.services','contract_folder_url','SELECT')
+    and has_column_privilege('factact_setup_executor','factact.services','contract_folder_url','UPDATE') as setup_folder,
+   has_column_privilege('factact_contact_executor','factact.services','organization_id','SELECT')
+    and not pg_has_role('factact_portal_runtime','factact_setup_executor','SET')
+    and not pg_has_role('factact_runtime','factact_setup_executor','USAGE') as executor_boundary,
+   not exists(select 1 from pg_proc p where p.proname in
+      ('setup_contract_folder','setup_set_contract_folder','portal_admin_qualification_views',
+       'portal_admin_qualification_people','portal_admin_invite_partner','portal_admin_set_partner')
+     and has_function_privilege('factact_portal_runtime',p.oid,'EXECUTE')) as portal_rpc`,
+   [acl.restrictedServiceRoles, ['factact_runtime','factact_device_executor','factact_initial_import_executor'],
+    acl.serviceColumns])).rows[0];
+  if(!serviceAcl?.folder_private||!serviceAcl.old_columns||!serviceAcl.setup_folder||
+     !serviceAcl.portal_rpc||!serviceAcl.executor_boundary)
+   throw Error('MIGRATION_GATE_SERVICE_FOLDER_ACL_MISMATCH');
+  return {...prior,...portal,serviceFolderAcl:true};
 }
 
 export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
@@ -502,17 +537,17 @@ export async function executeMigrationRunner(env:NodeJS.ProcessEnv=process.env){
     client=await pool.connect();
     client.once('error',()=>abort.abort(Error('MIGRATION_DATABASE_CONNECTION_LOST')));
     const before=await acquireGate(client,verified.versions);
-    if(before.state==='BASELINE_77'||before.state==='INSTALLED_81')await installedReadback(client,ledger,before.state);
-    if(config.environment==='hosted'&&config.mode==='apply'&&before.state!=='BASELINE_77')
-      throw Error('MIGRATION_GATE_HOSTED_APPLY_REQUIRES_BASELINE_77');
+    if(before.state!=='EMPTY')await installedReadback(client,ledger,before.state);
+    if(config.environment==='hosted'&&config.mode==='apply'&&before.state!=='BASELINE_81')
+      throw Error('MIGRATION_GATE_HOSTED_APPLY_REQUIRES_BASELINE_81');
     if(config.mode==='apply'){
       await run(config.supabaseBin,['db','push',`--remote=${config.databaseUrl.toString()}`,
         '--include-all','--skip-vault','--yes','--workdir',dirname(dirname(config.migrationsPath))],
       cliEnv,false,abort.signal,config.cliTimeoutMs);
     }
     const after=await readDatabaseState(client,verified.versions);
-    if(config.mode==='apply'&&after.state!=='INSTALLED_81')throw Error('MIGRATION_GATE_APPLY_INCOMPLETE');
-    const readback=(after.state==='BASELINE_77'||after.state==='INSTALLED_81')?
+    if(config.mode==='apply'&&after.state!=='INSTALLED_82')throw Error('MIGRATION_GATE_APPLY_INCOMPLETE');
+    const readback=after.state!=='EMPTY'?
       await installedReadback(client,ledger,after.state):null;
     if(abort.signal.aborted)throw abort.signal.reason;
     const evidence={result:'PASS',mode:config.mode,environment:config.environment,

@@ -39,7 +39,7 @@ export class PgJoinRepository implements JoinRepository {
     return o;
   }
   person(id: string, lock=false) { return this.one<Person>(`select * from factact.people where id=$1 ${lock?'for update':''}`, [id]); }
-  service(id: string) { return this.one<Service>('select * from factact.services where id=$1', [id]); }
+  service(id: string) { return this.one<Service>('select id, tenant_id, organization_id, service_model_code, name, status, created_at, updated_at from factact.services where id=$1', [id]); }
   private parseContract(c: Contract): Contract {
     const parsed = configuration.safeParse(c.configurationJson);
     if (!parsed.success) throw new DomainError('INVALID_CONTRACT_CONFIGURATION','契約の設定を確認してください。');
@@ -110,7 +110,7 @@ export class PgJoinRepository implements JoinRepository {
   appendAudit(audit: Audit) { return this.insert('audit_events',{...audit}); }
   timeline(eventId: string) { return this.many<Audit>('select * from factact.audit_events where aggregate_id=$1 order by sequence',[eventId]); }
   people() { return this.many<Person>('select * from factact.people order by display_name,id'); }
-  services() { return this.many<Service>("select * from factact.services where status='ACTIVE' order by name,id"); }
+  services() { return this.many<Service>("select id, tenant_id, organization_id, service_model_code, name, status, created_at, updated_at from factact.services where status='ACTIVE' order by name,id"); }
   events() { return this.many<JoinEvent>('select * from factact.join_events order by created_at desc,id'); }
   devices(workId:string) { return this.many<Device>(
     'select * from factact.join_assignable_devices($1,$2,null,false)',[this.tenantId,workId]); }

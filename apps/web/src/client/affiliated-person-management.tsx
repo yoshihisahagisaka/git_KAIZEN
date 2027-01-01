@@ -96,7 +96,10 @@ function PersonForm({csrf,target,disabled,onBusy,onSubmitted}:{csrf:string;targe
  </section>;
 }
 
-function PersonQueue({csrf,url,mode,revision,disabled,onBusy,onChanged}:{csrf:string;url:string;mode:'OWN'|'REVIEW';revision:number;disabled:boolean;onBusy:(v:boolean)=>void;onChanged:()=>void}){
+export function PersonQueue({csrf,url,mode,revision,disabled,onBusy,onChanged,onAttach}:{
+ csrf:string;url:string;mode:'OWN'|'REVIEW';revision:number;disabled:boolean;onBusy:(v:boolean)=>void;
+ onChanged:()=>void;onAttach?:(item:AffiliatedPersonQueueItem)=>Promise<void>;
+}){
  const [open,setOpen]=useState(false),[page,setPage]=useState<AffiliatedPersonQueuePage|null>(null),[cursor,setCursor]=useState<string|null>(null);
  const [busy,setBusy]=useState(false),[refresh,setRefresh]=useState(0),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [selected,setSelected]=useState<string|null>(null),[summary,setSummary]=useState('');
@@ -130,6 +133,14 @@ function PersonQueue({csrf,url,mode,revision,disabled,onBusy,onChanged}:{csrf:st
    {page?.items.map(item=><article key={item.changeId} className="card">
     <h5>{item.displayName} ／ {stateLabels[item.status]}</h5><p>申告メール：{item.email??'未登録'}</p><p>登録状態：{lifecycle[item.lifecycleStatus]}</p>
     <p>同名別人の確認：{item.distinctPersonConfirmed?'あり':'なし'}</p><p>出所：{item.sourceLabel}</p><p>理由：{item.reason}</p>
+    {item.status==='COMMITTED'&&item.personId&&onAttach&&<button type="button" disabled={disabled||busy}
+     onClick={async()=>{
+      if(!window.confirm(item.displayName+'を現在の契約サービスの利用者候補に追加しますか？'))return;
+      setBusy(true);setError('');setNotice('');
+      try{await onAttach(item);setNotice('契約サービス利用者に追加しました。契約への登録は利用者一覧から明示確定してください。');}
+      catch{setError('追加結果を確認できません。利用者一覧を確認してください。');}
+      finally{setBusy(false);}
+     }}>契約サービス利用者の候補に追加</button>}
     {mode==='REVIEW'&&page.canReview&&<>
      <button type="button" className="secondary" disabled={disabled||busy} onClick={()=>{setSelected(item.changeId);setSummary('');}}>担当者登録内容を確認</button>
      {selected===item.changeId&&<form onSubmit={e=>{e.preventDefault();void confirm(item);}}>
