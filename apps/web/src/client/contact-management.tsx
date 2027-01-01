@@ -12,12 +12,15 @@ const statusLabels={PROPOSED:'確認待ち',VERIFIED:'確認済み',COMMITTED:'�
 const issues={INVALID_TARGET:'登録先を確認してください。',INVALID_REQUEST:'申請番号を確認できません。',INVALID_SOURCE:'情報の出所を入力してください。',INVALID_REASON:'登録理由を入力してください。',NUMBER_LIMIT:'1〜10件の電話番号を指定してください。',INVALID_PHONE:'電話番号の形式を確認してください。',DUPLICATE_INPUT:'同じ電話番号が入力されています。',ALREADY_REGISTERED:'同じ登録先に登録済みの電話番号があります。'};
 /** Explicit Registry navigation, independent of any inquiry/Work.
  * No request or customer information is fetched until the operator opens it. */
-export function ContactManagement({csrf,disabled}:{csrf:string;disabled:boolean}){
- const [open,setOpen]=useState(false),[q,setQ]=useState(''),[search,setSearch]=useState('');
+export function ContactManagement({csrf,disabled,scope}:{csrf:string;disabled:boolean;
+ scope?:{serviceId:string;recipientId:string;name:string};
+}){
+ const [open,setOpen]=useState(false),[q,setQ]=useState(scope?.name??''),[search,setSearch]=useState(scope?.name??'');
  const [page,setPage]=useState<ContactManagementDirectory|null>(null),[cursor,setCursor]=useState<string|null>(null);
  const [target,setTarget]=useState<ContactManagementTarget|null>(null),[revision,setRevision]=useState(0);
  const [busy,setBusy]=useState(false),[childBusy,setChildBusy]=useState(false),[error,setError]=useState('');
  const locked=disabled||childBusy;
+ const items=page?.items.filter(item=>!scope||(item.serviceId===scope.serviceId&&item.recipientId===scope.recipientId));
  useEffect(()=>{
   if(!open||target){setPage(null);return;}
   let active=true;setBusy(true);setPage(null);setError('');
@@ -29,7 +32,7 @@ export function ContactManagement({csrf,disabled}:{csrf:string;disabled:boolean}
  function close(){
   if(locked)return;
   if(target&&!window.confirm('連絡先管理を閉じますか？未送信の入力や結果不明の申請は失われます。送信済みの申請は履歴で確認してください。'))return;
-  setTarget(null);setOpen(false);setCursor(null);setSearch('');setQ('');setError('');
+  setTarget(null);setOpen(false);setCursor(null);setSearch(scope?.name??'');setQ(scope?.name??'');setError('');
  }
  return <section className="card" aria-label="顧客企業の連絡先管理">
   <h2>顧客企業の連絡先管理</h2>
@@ -40,8 +43,8 @@ export function ContactManagement({csrf,disabled}:{csrf:string;disabled:boolean}
     <button disabled={locked||busy}>管理対象を検索</button>
    </form>
    {busy&&<p role="status">管理対象を確認しています…</p>}{error&&<p role="alert">{error}</p>}
-   {page&&!page.items.length&&<p>管理できる企業はありません。</p>}
-   <ul>{page?.items.map(item=><li key={item.recipientId}><button type="button" className="secondary" disabled={locked||busy}
+   {items?.length===0&&<p>このページに管理できる企業はありません。</p>}
+   <ul>{items?.map(item=><li key={item.recipientId}><button type="button" className="secondary" disabled={locked||busy}
     onClick={()=>setTarget(item)}>{item.organizationName} ／ {item.serviceName}</button>
     <small>{[item.canPropose?'登録申請':'',item.canUpdate?'変更申請':'',item.canReview?'確認・確定':''].filter(Boolean).join('・')}</small></li>)}</ul>
    {page?.nextCursor&&<button type="button" disabled={locked||busy} onClick={()=>setCursor(page.nextCursor)}>次へ</button>}

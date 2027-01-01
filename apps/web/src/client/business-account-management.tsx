@@ -12,12 +12,16 @@ type Proposal={changeId:string;status:string;operation:string;applicationName:st
 type Operation='ADD'|'REPLACE'|'RETIRE';
 const operations={ADD:'登録',REPLACE:'訂正',RETIRE:'利用終了'};
 
-export function BusinessAccountManagement({csrf,disabled}:{csrf:string;disabled:boolean}){
+export function BusinessAccountManagement({csrf,disabled,scope}:{csrf:string;disabled:boolean;
+ scope?:Pick<Scope,'serviceId'|'contractProfileId'|'serviceRecipientId'>;
+}){
  const [open,setOpen]=useState(false),[query,setQuery]=useState(''),[search,setSearch]=useState('');
  const [cursor,setCursor]=useState<string|null>(null),[page,setPage]=useState<Page<Target>|null>(null);
  const [target,setTarget]=useState<Target|null>(null),[error,setError]=useState('');
  const [person,setPerson]=useState<{id:string;name:string}|null>(null);
  const [busy,setBusy]=useState(false);
+ const scopedItems=page?.items.filter(item=>!scope||
+  (item.serviceId===scope.serviceId&&item.contractProfileId===scope.contractProfileId&&item.serviceRecipientId===scope.serviceRecipientId));
  useEffect(()=>{
   if(!open||target)return;
   let current=true;setPage(null);setError('');
@@ -37,8 +41,8 @@ export function BusinessAccountManagement({csrf,disabled}:{csrf:string;disabled:
     <button disabled={disabled}>管理対象を検索</button>
    </form>
    {error&&<p role="alert">{error}</p>}
-   {page?.items.length===0&&<p>管理できる利用対象はありません。</p>}
-   <ul>{page?.items.map(item=><li key={item.serviceRecipientId}>
+   {scopedItems?.length===0&&<p>このページに管理できる利用対象はありません。</p>}
+   <ul>{scopedItems?.map(item=><li key={item.serviceRecipientId}>
     <button type="button" disabled={disabled} onClick={()=>setTarget(item)}>
      {item.ownerName}（{item.owner.kind==='PERSON'?'個人':'企業'}）／{item.serviceName}
     </button>

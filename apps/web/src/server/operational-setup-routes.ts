@@ -1,7 +1,12 @@
 import {Router} from 'express';
+import {contractFolderQuery,contractFolderSetting} from './persistence/operational-setup.js';
 import {setupQuery,serviceSetup,partySetup,recipientSetup,personRecipientSetup,personRecipientSearch,contractRecipientBind,contractRecipientRevoke,contractRecipientQuery,staffInvite,staffStop,providerSetup,type OperationalSetup} from './persistence/operational-setup.js';
 export function operationalSetupRoutes(setup:OperationalSetup){
  const router=Router();
+ router.get('/admin/operational-setup/contract-folder',async(req,res)=>res.json({ok:true,
+  data:await setup.contractFolder(res.locals.sessionTokenHash,res.locals.session.operator.tenantId,contractFolderQuery.parse(req.query))}));
+ router.post('/admin/operational-setup/contract-folder',async(req,res)=>res.json({ok:true,
+  data:await setup.setContractFolder(res.locals.sessionTokenHash,res.locals.session.operator.tenantId,contractFolderSetting.parse(req.body))}));
  router.get('/admin/operational-setup',async(req,res)=>res.json({ok:true,data:await setup.overview(res.locals.sessionTokenHash,res.locals.session.operator.tenantId,setupQuery.parse(req.query))}));
  router.get('/admin/operational-setup/contract-recipients',async(req,res)=>res.json({ok:true,data:await setup.contractRecipients(res.locals.sessionTokenHash,res.locals.session.operator.tenantId,contractRecipientQuery.parse(req.query))}));
  router.post('/admin/operational-setup/service',async(req,res)=>res.json({ok:true,data:await setup.create(res.locals.sessionTokenHash,res.locals.session.operator.tenantId,serviceSetup.parse(req.body))}));

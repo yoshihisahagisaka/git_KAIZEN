@@ -1,9 +1,15 @@
 import type {Pool} from 'pg';
 import {z} from 'zod';
 import {DomainError} from '../../../../../packages/domain/src/join.js';
+import {isContractFolderUrl} from '../../../../../packages/application/src/contract-folder-url.js';
 
 const uuid=z.uuid(),reason=z.string().trim().min(1).max(1000);
 export const setupQuery=z.strictObject({serviceId:uuid.optional(),organizationQuery:z.string().trim().max(200).default('')});
+export const contractFolderQuery=z.strictObject({serviceId:uuid});
+export const contractFolderSetting=contractFolderQuery.extend({
+ url:z.string().trim().refine(isContractFolderUrl).nullable(),
+ reason:reason.refine(value=>!/[\p{Cc}]/u.test(value)),
+});
 export const serviceSetup=z.strictObject({serviceId:uuid,contractId:uuid,organizationId:uuid,
  newOrganization:z.string().trim().min(1).max(200).nullable(),name:z.string().trim().min(1).max(200),
  pcBasis:reason,reason});
@@ -40,6 +46,8 @@ export interface SetupOverview{
 }
 export interface OperationalSetup{
  overview(hash:string,tenant:string,input:z.infer<typeof setupQuery>):Promise<SetupOverview>;
+ contractFolder(hash:string,tenant:string,input:z.infer<typeof contractFolderQuery>):Promise<{url:string|null}>;
+ setContractFolder(hash:string,tenant:string,input:z.infer<typeof contractFolderSetting>):Promise<{changed:boolean}>;
  create(hash:string,tenant:string,input:z.infer<typeof serviceSetup>):Promise<{id:string}>;
  party(hash:string,tenant:string,input:z.infer<typeof partySetup>):Promise<{id:string}>;
  attach(hash:string,tenant:string,input:z.infer<typeof recipientSetup>):Promise<{id:string}>;
@@ -69,6 +77,15 @@ export class PgOperationalSetup implements OperationalSetup{
  overview(hash:string,tenant:string,input:z.infer<typeof setupQuery>){
   const x=setupQuery.parse(input);
   return this.query<SetupOverview>('select factact_private.setup_admin_overview($1,$2,$3,$4) as value',[hash,tenant,x.serviceId??null,x.organizationQuery]);
+ }
+ async contractFolder(hash:string,tenant:string,input:z.infer<typeof contractFolderQuery>){
+  const {serviceId}=contractFolderQuery.parse(input);
+  return {url:await this.query<string|null>('select factact_private.setup_contract_folder($1,$2,$3) as value',[hash,tenant,serviceId])};
+ }
+ async setContractFolder(hash:string,tenant:string,input:z.infer<typeof contractFolderSetting>){
+  const {serviceId,url,reason}=contractFolderSetting.parse(input);
+  return {changed:await this.query<boolean>('select factact_private.setup_set_contract_folder($1,$2,$3,$4,$5) as value',
+   [hash,tenant,serviceId,url,reason])};
  }
  async create(hash:string,tenant:string,input:z.infer<typeof serviceSetup>){
   const x=serviceSetup.parse(input);return {id:await this.query<string>('select factact_private.setup_create_service($1,$2,$3,$4,$5,$6,$7,$8,$9) as value',

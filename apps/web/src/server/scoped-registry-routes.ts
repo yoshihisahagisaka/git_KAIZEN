@@ -149,7 +149,7 @@ export function scopedRegistryRoutes(reader:ScopedRegistryReader,commands?:Regis
     res.json({ok:true,data:await gate(()=>reader.affiliatedPersonQueue!(principal(res.locals),input.serviceId,input.organizationId,input.mode,input.limit,input.cursor??null))});
    });
    router.post('/scoped/registry/contact-management/people/proposals',async(req,res)=>{
-    const input=z.strictObject({requestId:z.uuid(),serviceId:z.uuid(),organizationId:z.uuid(),
+    const input=z.strictObject({requestId:z.uuid(),serviceId:z.uuid(),contractProfileId:z.uuid().optional(),organizationId:z.uuid(),
      displayName:z.string().trim().min(1).max(200).refine(clean),email:z.string().trim().max(320).email().refine(clean).nullable(),
      lifecycleStatus:z.enum(['JOINING','ACTIVE']),distinctPersonConfirmed:z.boolean(),
      sourceLabel:z.string().trim().min(1).max(200).refine(clean),reason}).parse(req.body);

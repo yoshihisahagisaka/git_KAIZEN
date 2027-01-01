@@ -37,6 +37,32 @@ describe('Operational setup uses the existing verified admin and scoped authorit
   const input={serviceId:service,contractId:contract,organizationId:partner,newOrganization:'Synthetic Partner',name:'Synthetic Helpdesk',pcBasis:'Synthetic helpdesk scope',reason:'Synthetic approved setup'};
   await expect(setup.overview(ownerHash,other,{organizationQuery:''})).rejects.toMatchObject({status:403});
   await expect(setup.create(ownerHash,tenant,input)).resolves.toEqual({id:service});
+  const folder='https://drive.example.test/folders/synthetic';
+  await expect(setup.contractFolder(ownerHash,tenant,{serviceId:service})).resolves.toEqual({url:null});
+  await expect(setup.setContractFolder(ownerHash,tenant,{serviceId:service,url:folder,reason:'Synthetic folder'}))
+   .resolves.toEqual({changed:true});
+  await expect(setup.setContractFolder(ownerHash,tenant,{serviceId:service,url:folder,reason:'Same link'}))
+   .resolves.toEqual({changed:false});
+  await expect(setup.contractFolder(ownerHash,other,{serviceId:service})).rejects.toMatchObject({status:403});
+  await expect(withTenant(db.runtime,tenant,client=>client.query(
+   'select contract_folder_url from factact.services where id=$1',[service]))).rejects.toMatchObject({code:'42501'});
+  for(const projection of ['s.*','to_jsonb(s)']){
+   await expect(withTenant(db.runtime,tenant,client=>client.query(
+    'select '+projection+' from factact.services s where id=$1',[service]))).rejects.toMatchObject({code:'42501'});
+  }
+  const columns=['id','tenant_id','organization_id','service_model_code','name','status','created_at','updated_at'];
+  const acl=await db.admin.query(`select has_table_privilege('factact_runtime','factact.services','SELECT') as table_select,
+   (select bool_and(has_column_privilege('factact_runtime','factact.services',c,'SELECT')) from unnest($1::text[]) c) as old_columns,
+   has_column_privilege('factact_runtime','factact.services','contract_folder_url','SELECT,UPDATE') as runtime_folder,
+   has_column_privilege('factact_portal_runtime','factact.services','contract_folder_url','SELECT,UPDATE') as portal_folder,
+   has_function_privilege('factact_portal_runtime','factact_private.setup_contract_folder(text,uuid,uuid)','EXECUTE') as portal_rpc`,[columns]);
+  expect(acl.rows).toEqual([{table_select:false,old_columns:true,runtime_folder:false,portal_folder:false,portal_rpc:false}]);
+  await expect(db.runtime.query('select factact_private.setup_set_contract_folder($1,$2,$3,$4,$5)',
+   [ownerHash,tenant,service,'https://user@drive.example.test/folders/synthetic','Rejected URL']))
+   .rejects.toMatchObject({code:'22023'});
+  await expect(setup.contractFolder(ownerHash,tenant,{serviceId:service})).resolves.toEqual({url:folder});
+  await expect(setup.setContractFolder(ownerHash,tenant,{serviceId:service,url:null,reason:'Remove link'}))
+   .resolves.toEqual({changed:true});
   await expect(setup.create(ownerHash,tenant,input)).resolves.toEqual({id:service});
   await expect(setup.create(ownerHash,tenant,{...input,name:'different'})).rejects.toMatchObject({status:409});
   await setup.party(ownerHash,tenant,{id:provider,name:'Synthetic Provider',reason:'Contract provider'});

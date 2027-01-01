@@ -211,8 +211,8 @@ docker run --rm --network none --entrypoint node \
       const manifest=await m.verifyMigrationManifest(c.manifestPath,c.migrationsPath);
       const acl=await m.readAclLedger(c.aclLedgerPath);
       if(c.mode!=="preflight"||c.supabaseBin!=="/usr/local/bin/supabase"||c.cliTimeoutMs!==900000||
-        manifest.manifest.migrations.length!==81||acl.installed81.executorFunctions.length!==64||
-        acl.installed81.runtimeRpcSignatures.length!==36||acl.identityExecutor.functions.length!==10||
+        manifest.manifest.migrations.length!==82||acl.installed82.executorFunctions.length!==68||
+        acl.installed82.runtimeRpcSignatures.length!==37||acl.identityExecutor.functions.length!==10||
         acl.grantExecutor.functions.length!==4||acl.portalExecutor.functions.length!==14||acl.setupExecutor.functions.length!==8)
         throw Error("HOSTED_IMAGE_CONTRACT_MISMATCH");
       console.log("HOSTED_IMAGE_CONTRACT_PASS");
@@ -449,8 +449,8 @@ D3D_CREDENTIAL_SCAN_PASSWORD="$PASSWORD" docker run --rm --network none \
     }
     console.log("CREDENTIAL_SCAN_PASS");' | grep -Fx CREDENTIAL_SCAN_PASS >/dev/null
 
-# Recreate PostgreSQL so cluster-global roles cannot leak from the empty 0->81
-# path into the hosted-like 77->81 forward-migration acceptance path.
+# Recreate PostgreSQL so cluster-global roles cannot leak from the empty 0->82
+# path into the hosted-like 77->82 forward-migration acceptance path.
 docker rm -f "$POSTGRES" >/dev/null
 POSTGRES_PASSWORD="$PASSWORD" docker run -d --name "$POSTGRES" --network "$NETWORK" \
   -e POSTGRES_PASSWORD -e POSTGRES_DB=postgres \
@@ -475,7 +475,7 @@ SQL
 
 # Establish the exact accepted 77-migration state with the same fixed Supabase CLI.
 cp -R "$ROOT/supabase" "$TMP_DIR/baseline-supabase"
-rm "$TMP_DIR"/baseline-supabase/migrations/20261227*.sql
+rm "$TMP_DIR"/baseline-supabase/migrations/20261227*.sql "$TMP_DIR"/baseline-supabase/migrations/20261231000100_portal_qualification_management.sql
 chmod -R a+rX "$TMP_DIR/baseline-supabase"
 PGPASSWORD="$PASSWORD" docker run --rm --network "container:$POSTGRES" \
   --entrypoint /usr/local/bin/supabase -e HOME=/tmp/supabase-home -e NO_COLOR=1 \
@@ -568,13 +568,13 @@ runner >"$RUN_ID-preflight-after-rollback.json"
 grep -F '"beforeState":"BASELINE_77"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
 grep -F '"afterState":"BASELINE_77"' "$RUN_ID-preflight-after-rollback.json" >/dev/null
 
-# Apply migrations 78 through 81 with the approved runner, then prove existing rows
+# Apply migrations 78 through 82 with the approved runner, then prove existing rows
 # and the already accepted Runtime/OIDC session chain remain unchanged.
 MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
 MIGRATION_APPROVAL_ID="isolated-$RUN_ID-baseline77" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
-  runner >"$RUN_ID-apply81.json"
-grep -F '"beforeState":"BASELINE_77"' "$RUN_ID-apply81.json" >/dev/null
-grep -F '"afterState":"INSTALLED_81"' "$RUN_ID-apply81.json" >/dev/null
+  runner >"$RUN_ID-apply82.json"
+grep -F '"beforeState":"BASELINE_77"' "$RUN_ID-apply82.json" >/dev/null
+grep -F '"afterState":"INSTALLED_82"' "$RUN_ID-apply82.json" >/dev/null
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
   -U postgres -d factact_staging -c "select count(*) from factact.tenants where id='a1000000-0000-4000-8000-000000000001' and status='ACTIVE'")" = '1'
 test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At \
@@ -597,10 +597,10 @@ test "$(PGPASSWORD="$PASSWORD" docker exec -e PGPASSWORD "$POSTGRES" psql -X -At
   -U factact_runtime -d factact_staging -c "select count(*) from factact_private.read_session(repeat('b',64))")" = '0'
 
 MIGRATION_MODE=apply MIGRATION_APPLY_APPROVED=true \
-MIGRATION_APPROVAL_ID="isolated-$RUN_ID-installed81-noop" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
-  runner >"$RUN_ID-installed81-noop.json"
-grep -F '"beforeState":"INSTALLED_81"' "$RUN_ID-installed81-noop.json" >/dev/null
-grep -F '"afterState":"INSTALLED_81"' "$RUN_ID-installed81-noop.json" >/dev/null
-echo 'BASELINE_77_TO_INSTALLED_81_PASS'
+MIGRATION_APPROVAL_ID="isolated-$RUN_ID-installed82-noop" MIGRATION_SECURITY_GATE=ISOLATED_TEST_APPROVED \
+  runner >"$RUN_ID-installed82-noop.json"
+grep -F '"beforeState":"INSTALLED_82"' "$RUN_ID-installed82-noop.json" >/dev/null
+grep -F '"afterState":"INSTALLED_82"' "$RUN_ID-installed82-noop.json" >/dev/null
+echo 'BASELINE_77_TO_INSTALLED_82_PASS'
 
 echo "D3D_ACCEPTANCE_PASS run_id=$RUN_ID"

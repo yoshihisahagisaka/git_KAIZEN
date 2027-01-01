@@ -1,6 +1,11 @@
-import {useEffect,useState,type FormEvent} from 'react';
+import {useEffect,useRef,useState,type FormEvent} from 'react';
 import {api,ApiError} from './api.js';
 import {ContextDialog} from './support-context.js';
+import {InitialImportEntry} from './initial-import-ui.js';
+import {StaffBulkEntry} from './staff-bulk-entry.js';
+import {BusinessAccountManagement} from './business-account-management.js';
+import {ContactManagement} from './contact-management.js';
+import {isContractFolderUrl} from '../../../../packages/application/src/contract-folder-url.js';
 import type {ContractRecipientOverview,SetupOverview} from '../server/persistence/operational-setup.js';
 
 const base='/api/admin/operational-setup';
@@ -15,13 +20,17 @@ function value(f:FormData,k:string){return String(f.get(k)??'').trim();}
 function contractLabel(c:SetupOverview['contracts'][number]){return '契約 v'+c.version+'（'+new Date(c.effectiveFrom).toLocaleDateString('ja-JP')+' ～ '+(c.effectiveTo?new Date(c.effectiveTo).toLocaleDateString('ja-JP'):'期限なし')+'）';}
 function organizationOptions(data:SetupOverview){return data.organizations.map(o=><option key={o.id} value={o.id}>{o.name}</option>);}
 function actorOptions(data:SetupOverview){return data.actors.filter(a=>a.status==='ACTIVE').map(a=><option key={a.id} value={a.id}>{a.name}（{a.email}）{a.id===data.approverId?' / 自分':''}</option>);}
-export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onServiceChange,onSetupChange}:{
+export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onServiceChange,onSetupChange,sharedContract,onContractChange}:{
  csrf:string;onAvailabilityChange?:(available:boolean)=>void;sharedService?:string;
  onServiceChange?:(service:string)=>void;onSetupChange?:()=>void;
+ sharedContract?:string;onContractChange?:(contract:string)=>void;
 }){
  const [data,setData]=useState<SetupOverview|null>(null),[localService,setLocalService]=useState('');
  const service=sharedService??localService;
  const setService=onServiceChange??setLocalService;
+ const [organization,setOrganization]=useState('');
+ const [multipleActors,setMultipleActors]=useState(false);
+ const implicitContract=useRef('');
  const [loadedService,setLoadedService]=useState(''),[query,setQuery]=useState(''),[search,setSearch]=useState(''),[scope,setScope]=useState(''),[busy,setBusy]=useState(false);
  const [notice,setNotice]=useState(''),[error,setError]=useState(''),[revision,setRevision]=useState(0);
  useEffect(()=>{
@@ -41,46 +50,60 @@ export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onSe
  }
  function submit(handler:(f:FormData)=>void){return (e:FormEvent<HTMLFormElement>)=>{e.preventDefault();if(!busy)handler(new FormData(e.currentTarget));};}
  useEffect(()=>{onAvailabilityChange?.(!!data);},[!!data,onAvailabilityChange]);
+ const effective=data?.contracts.filter(c=>c.effective)??[];
+ const soleContract=service&&loadedService===service&&effective.length===1?effective[0]?.id:undefined;
+ useEffect(()=>{
+  if(soleContract&&sharedContract!==soleContract){
+   implicitContract.current=soleContract;onContractChange?.(soleContract);
+  }else if(!soleContract&&implicitContract.current&&sharedContract===implicitContract.current){
+   implicitContract.current='';onContractChange?.('');
+  }
+ },[soleContract,sharedContract,onContractChange]);
  if(!data)return null;
- const effective=data.contracts.filter(c=>c.effective);
  const actorName=(actor:string)=>data.actors.find(a=>a.id===actor)?.name??'外部または登録停止済みの担当者';
  const selectedService=data.services.find(s=>s.id===service);
  // Existing RPCs still bind the exact effective contract. Ambiguity fails closed.
- const selectedContract=loadedService===service&&effective.length===1?effective[0]:undefined;
+ const selectedContract=loadedService===service
+  ?effective.find(item=>item.id===sharedContract&&item.id!==implicitContract.current)
+   ??(effective.length===1?effective[0]:undefined):undefined;
  const contract=selectedContract?.id??'';
  async function issueSelected(f:FormData){
-  const actor=data?.actors.find(a=>a.id===value(f,'actorId')&&a.status==='ACTIVE');
+  const actorIds=new Set(f.getAll('actorId').filter(Boolean));
+  const actors=data?.actors.filter(a=>actorIds.has(a.id)&&a.status==='ACTIVE')??[];
   const recipient=data?.recipients.find(r=>r.id===value(f,'recipientId'));
   const rows=kinds.map(objectKind=>({objectKind,operations:ops.filter(op=>f.getAll('operations-'+objectKind).includes(op))})).filter(r=>r.operations.length);
   const until=value(f,'until'),untilTime=until?Date.parse(until):null;
   if(busy||loadedService!==service)return;
-  if(!selectedService||selectedService.status!=='ACTIVE'||!selectedContract||!actor||!rows.length||
+  if(!selectedService||selectedService.status!=='ACTIVE'||!selectedContract||!actors.length||actors.length>50||
+    actors.length!==actorIds.size||!rows.length||
     (scope!=='SERVICE'&&scope!=='SERVICE_RECIPIENT')||(scope==='SERVICE_RECIPIENT'&&!recipient)||
     (untilTime!==null&&(!Number.isFinite(untilTime)||untilTime<=Date.now()))){
    setError('サービス・契約・担当者・対象範囲・業務権限・終了日時を確認してください。');return;
   }
   const selectedScope=scope==='SERVICE_RECIPIENT'?{kind:'SERVICE_RECIPIENT',serviceRecipientId:recipient!.id}:{kind:'SERVICE'};
   const effectiveUntil=untilTime===null?null:new Date(untilTime).toISOString();
-  const details=[selectedService.name,contractLabel(selectedContract),actor.name+'（'+actor.email+'）',
+  const details=[selectedService.name,contractLabel(selectedContract),...actors.map(actor=>actor.name+'（'+actor.email+'）'),
    scope==='SERVICE_RECIPIENT'?recipient!.name:'サービス全体',
    '終了：'+(untilTime===null?'期限なし':new Date(untilTime).toLocaleString('ja-JP')),
    ...rows.map(r=>labels[r.objectKind]+'：'+r.operations.map(o=>labels[o]).join('・'))];
   if(!window.confirm('次の業務権限を発行しますか？\n'+details.join('\n')))return;
   setBusy(true);setNotice('');setError('');
   const effectiveFrom=new Date().toISOString();
+  const commands=actors.flatMap(actor=>rows.map(row=>({actor,row,requestId:id()})));
+  const label=(command:typeof commands[number])=>(actors.length>1?command.actor.name+'：':'')+labels[command.row.objectKind];
   let completed=0;
   try{
-   for(const row of rows){
-    await api('/api/admin/scoped-grants',csrf,{requestId:id(),actorOperatorId:actor.id,serviceId:service,
+   for(const {actor,row,requestId} of commands){
+    await api('/api/admin/scoped-grants',csrf,{requestId,actorOperatorId:actor.id,serviceId:service,
      contractProfileId:contract,scope:selectedScope,objectKind:row.objectKind,operations:row.operations,
      effectiveFrom,effectiveUntil,reason:'管理画面で明示選択した業務権限の発行'});
     completed++;
    }
    setNotice('業務権限の発行を完了しました（'+rows.map(r=>labels[r.objectKind]).join('・')+'）。');
   }catch{
-   const done=rows.slice(0,completed).map(r=>labels[r.objectKind]).join('・')||'なし';
-   const pending=rows.slice(completed+1).map(r=>labels[r.objectKind]).join('・')||'なし';
-   setError('業務権限の発行を停止しました。完了確認済み：'+done+'。未確定：'+labels[rows[completed]!.objectKind]+'。未実行：'+pending+'。最新の割当一覧を確認してください。自動再実行は行いません。');
+   const done=commands.slice(0,completed).map(label).join('・')||'なし';
+   const pending=commands.slice(completed+1).map(label).join('・')||'なし';
+   setError('業務権限の発行を停止しました。完了確認済み：'+done+'。未確定：'+label(commands[completed]!)+'。未実行：'+pending+'。最新の割当一覧を確認してください。自動再実行は行いません。');
   }finally{setScope('');setLoadedService('');setBusy(false);setRevision(n=>n+1);}
  }
  const activeChannel=data.channels.find(c=>c.contractId===contract&&c.enabled);
@@ -90,7 +113,24 @@ export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onSe
   {notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}
   <form onSubmit={submit(()=>setSearch(query))}><label>企業検索（最大200件）<input value={query} onChange={e=>setQuery(e.target.value)}/></label><button className="secondary">検索</button></form>
   <fieldset disabled={busy||loadedService!==service}>
-   <label>管理対象サービス<select aria-label="管理対象サービス" value={service} onChange={e=>{setService(e.target.value);setScope('');}}><option value="">選択してください</option>{data.services.map(s=><option key={s.id} value={s.id}>{s.name}（{s.status==='ACTIVE'?'有効':'停止'}）</option>)}</select></label>
+   <label>契約先企業<select aria-label="契約先企業" value={selectedService?.organizationId??organization} onChange={event=>{
+    if(service&&!window.confirm('現在の契約サービスを切り替えますか？ 未保存の入力は破棄されます。'))return;
+    setOrganization(event.target.value);setService('');setScope('');setNotice('');setError('');
+   }}><option value="">選択してください</option>{organizationOptions(data)}</select></label>
+   <label>契約サービス<select aria-label="管理対象サービス" value={service} onChange={e=>{
+    if(service&&!window.confirm('現在の契約サービスを切り替えますか？ 未保存の入力は破棄されます。'))return;
+    setService(e.target.value);setScope('');
+   }}><option value="">選択してください</option>{data.services.filter(item=>item.organizationId===(selectedService?.organizationId??organization)).map(s=><option key={s.id} value={s.id}>{s.name}（{s.status==='ACTIVE'?'有効':'停止'}）</option>)}</select></label>
+   {onContractChange&&service&&loadedService===service&&effective.length>1&&
+    <label>契約版<select value={contract} onChange={event=>{
+     if(contract&&!window.confirm('契約版を切り替えますか？ 未保存の入力は破棄されます。'))return;
+     implicitContract.current='';onContractChange(event.target.value);setScope('');
+    }}><option value="">選択してください</option>{effective.map(item=><option key={item.id} value={item.id}>{contractLabel(item)}</option>)}</select></label>}
+   {selectedService&&<p>
+    {data.organizations.find(org=>org.id===selectedService.organizationId)?.name??'選択中の契約先企業'}／
+    {selectedService.name}（{selectedService.status==='ACTIVE'?'有効':'停止'}）
+    {selectedContract&&`／${contractLabel(selectedContract)}`}
+   </p>}
    <details><summary>サービス・契約登録</summary>
     <p>既存の契約企業を選択するか、新規契約企業名を入力してください。新規企業はサービスと同時に登録されます。</p>
     <form className="request-portal" onSubmit={submit(f=>{
@@ -112,7 +152,17 @@ export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onSe
      </form>
     </details>
    </details>
+   {selectedService&&<ContractFolder key={selectedService.id} serviceId={selectedService.id} csrf={csrf}/>}
    <details><summary>社内担当者登録・管理</summary>
+    <StaffBulkEntry label="内部担当者" accept={email=>/^[^\s@,;<>]+@atlib\.jp$/u.test(email)}
+     readName={email=>data.actors.find(actor=>actor.email.toLowerCase()===email)?.name??
+      data.invitations.find(invitation=>invitation.email.toLowerCase()===email)?.name}
+     execute={async({email,name})=>{
+      if(data.actors.some(actor=>actor.email.toLowerCase()===email&&actor.status==='ACTIVE'))return '既設定';
+      if(data.invitations.some(invitation=>invitation.email.toLowerCase()===email))return '確認待ち';
+      await api(base+'/invite',csrf,{id:id(),email,name,reason:'管理画面から内部担当者の一括登録'});
+      return '確認待ち';
+     }} onChanged={()=>{setRevision(value=>value+1);onSetupChange?.();}}/>
     <form className="request-portal" onSubmit={submit(f=>void send(base+'/invite',{id:id(),email:value(f,'email'),name:value(f,'name'),reason:'社内担当者の新規招待'},'社内担当者の招待'))}>
      <label>氏名<input name="name" required maxLength={500}/></label>
      <label>atLIBメール<input type="email" name="email" required/></label>
@@ -134,12 +184,18 @@ export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onSe
      </form>
      <p>既に確認済みの企業のみ追加してください。新規会員企業の登録は、対応サービスを選択した業務画面の「会員企業登録・CSV取込」から行います。</p>
      {loadedService===service&&<PersonRecipientPicker key={'person:'+service} serviceId={service} csrf={csrf} busy={busy} send={send}/>}
-     {loadedService===service&&<ContractRecipientPanel key={service} serviceId={service} contracts={data.contracts}
+     {loadedService===service&&contract&&selectedService&&<InitialImportEntry key={service+':'+contract} csrf={csrf} serviceId={service}
+      onRegistryChanged={()=>{setRevision(value=>value+1);onSetupChange?.();}}
+      contractOrganization={{id:selectedService.organizationId,contractProfileId:contract,
+       name:data.organizations.find(org=>org.id===selectedService.organizationId)?.name??'選択した契約先企業'}}/>}
+     {loadedService===service&&<ContractRecipientPanel key={service+':'+contract} csrf={csrf} serviceId={service} contractId={contract}
       revision={revision} busy={busy} send={send}/>}
      <h3>担当者の業務権限割当て</h3>
      <p>担当者・対象範囲を選び、必要な業務と操作にチェックを入れて一度に発行できます。</p>
      <form key={service+':'+contract+':'+revision} className="request-portal" onSubmit={submit(f=>void issueSelected(f))}>
-      <label>担当者<select name="actorId" required><option value="">選択してください</option>{actorOptions(data)}</select></label>
+      <label><input type="checkbox" checked={multipleActors} onChange={event=>setMultipleActors(event.target.checked)}/>同じ権限を複数の既存内部担当者に設定</label>
+      <label>担当者<select aria-label="担当者" key={String(multipleActors)} name="actorId" multiple={multipleActors} required>
+       {!multipleActors&&<option value="">選択してください</option>}{actorOptions(data)}</select></label>
       <label>対象範囲<select value={scope} onChange={e=>setScope(e.target.value)} required><option value="">選択してください</option><option value="SERVICE">サービス全体</option><option value="SERVICE_RECIPIENT">指定顧客のみ</option></select></label>
       {scope==='SERVICE_RECIPIENT'&&<label>顧客<select name="recipientId" required><option value="">選択してください</option>{data.recipients.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
       <div className="setup-grant-matrix">
@@ -183,6 +239,44 @@ export function OperationalSetupUI({csrf,onAvailabilityChange,sharedService,onSe
  </details>;
 }
 
+function ContractFolder({serviceId,csrf}:{serviceId:string;csrf:string}){
+ const endpoint=base+'/contract-folder';
+ const [stored,setStored]=useState<string|null|undefined>(undefined);
+ const [url,setUrl]=useState(''),[reason,setReason]=useState('');
+ const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ useEffect(()=>{
+  let current=true;
+  api<{url:string|null}>(endpoint+'?'+new URLSearchParams({serviceId})).then(result=>{
+   if(current){setStored(result.url);setUrl(result.url??'');}
+  }).catch(()=>{if(current)setError('契約書フォルダを読み込めませんでした。');});
+  return()=>{current=false;};
+ },[endpoint,serviceId]);
+ async function save(next:string|null){
+  if(stored===undefined||busy||!reason.trim()||(next!==null&&!isContractFolderUrl(next)))return;
+  if(!window.confirm(next===null?'契約書フォルダのリンクを取り消しますか？':'契約書フォルダのリンクを保存しますか？'))return;
+  setBusy(true);setError('');
+  try{
+   await api(endpoint,csrf,{serviceId,url:next,reason});
+   const result=await api<{url:string|null}>(endpoint+'?'+new URLSearchParams({serviceId}));
+   setStored(result.url);setUrl(result.url??'');setReason('');
+  }catch{
+   setError('保存結果を確認できません。操作を繰り返す前に、再読み込みして現在のリンクを確認してください。');
+   setStored(undefined);
+  }finally{setBusy(false);}
+ }
+ return <details><summary>契約書フォルダ</summary>
+  {error&&<p role="alert">{error}</p>}
+  {stored&&isContractFolderUrl(stored)&&<a href={stored} target="_blank" rel="noopener noreferrer">契約書フォルダを開く</a>}
+  {stored===null&&<p>未設定</p>}
+  {stored!==undefined&&<form onSubmit={event=>{event.preventDefault();void save(url.trim());}}>
+   <label>共有用HTTPSリンク<input type="url" value={url} maxLength={2048} onChange={event=>setUrl(event.target.value)}/></label>
+   <label>設定理由<input required value={reason} maxLength={1000} onChange={event=>setReason(event.target.value)}/></label>
+   <button disabled={busy||!reason.trim()||!isContractFolderUrl(url)}>リンクを保存</button>
+   {stored&&<button type="button" disabled={busy||!reason.trim()} onClick={()=>void save(null)}>リンクを取り消す</button>}
+  </form>}
+ </details>;
+}
+
 function PersonRecipientPicker({serviceId,csrf,busy,send}:{
  serviceId:string;csrf:string;busy:boolean;
  send:(path:string,body:unknown,description:string,after?:()=>void)=>Promise<void>;
@@ -218,15 +312,14 @@ function PersonRecipientPicker({serviceId,csrf,busy,send}:{
  </details>;
 }
 
-function ContractRecipientPanel({serviceId,contracts,revision,busy,send}:{
- serviceId:string;contracts:SetupOverview['contracts'];revision:number;busy:boolean;
+function ContractRecipientPanel({csrf,serviceId,contractId,revision,busy,send}:{
+ csrf:string;serviceId:string;contractId:string;revision:number;busy:boolean;
  send:(path:string,body:unknown,description:string)=>Promise<void>;
 }){
- const [selectedContract,setSelectedContract]=useState('');
  const [result,setResult]=useState<{contractId:string;revision:number;rows:ContractRecipientOverview[]}|null>(null);
  const [error,setError]=useState(false);
  const [selected,setSelected]=useState<string[]>([]);
- const contractId=contracts.some(c=>c.id===selectedContract)?selectedContract:'';
+ const [detail,setDetail]=useState<string|null>(null);
  const rows=result?.contractId===contractId&&result.revision===revision?result.rows:undefined;
  useEffect(()=>{
   if(!contractId)return;
@@ -239,13 +332,11 @@ function ContractRecipientPanel({serviceId,contracts,revision,busy,send}:{
   return ()=>{live=false;};
  },[serviceId,contractId,revision]);
  const statuses:Record<ContractRecipientOverview['status'],string>={
-  UNBOUND:'未設定',PENDING:'開始待ち',EFFECTIVE:'有効',EXPIRED:'失効',REVOKED:'取消済み'
+  UNBOUND:'契約への登録待ち',PENDING:'開始待ち',EFFECTIVE:'有効',EXPIRED:'失効',REVOKED:'取消済み'
  };
- return <details><summary>契約別のサービス利用対象</summary>
+ return <details><summary>契約サービス利用者</summary>
   <p>既存の利用対象から選択して、契約版との関係を確定します。ポータル利用資格は別途設定してください。</p>
-  <label>利用対象を設定する契約版<select value={contractId} onChange={e=>{
-   setResult(null);setError(false);setSelected([]);setSelectedContract(e.target.value);
-  }}><option value="">契約版を選択してください</option>{contracts.map(c=><option key={c.id} value={c.id}>{contractLabel(c)}</option>)}</select></label>
+  {!contractId&&<p>有効な契約版を選択してください。</p>}
   {contractId&&(error?<p role="alert">契約別の利用対象を取得できませんでした。</p>:!rows?<p>利用対象を取得しています。</p>:
    <form className="request-portal" onSubmit={event=>{
     event.preventDefault();
@@ -265,10 +356,20 @@ function ContractRecipientPanel({serviceId,contracts,revision,busy,send}:{
      {row.bindingId&&(row.status==='PENDING'||row.status==='EFFECTIVE')&&<button type="button" disabled={busy}
       onClick={()=>void send(base+'/contract-recipients/revoke',{serviceId,contractId,bindingId:row.bindingId,
        reason:'管理画面で契約別利用対象を取消'},row.name+'の契約別利用対象の取消')}>取消</button>}
+     {row.status==='EFFECTIVE'&&<button type="button" disabled={busy} onClick={()=>{
+      if(detail&&detail!==row.recipientId&&!window.confirm('表示対象を変更しますか？未送信の入力は破棄されます。'))return;
+      setDetail(row.recipientId);
+     }}>{row.name}の担当者・連絡先・業務アカウント</button>}
     </li>)}</ul>
     <label>確定理由<input name="bindingReason" maxLength={1000} required/></label>
     <button disabled={busy||!selected.length||selected.length>200}>選択した利用対象を一括確定</button>
    </form>)}
+  {detail&&rows?.some(row=>row.recipientId===detail&&row.status==='EFFECTIVE')&&
+   <BusinessAccountManagement key={detail} csrf={csrf} disabled={busy}
+    scope={{serviceId,contractProfileId:contractId,serviceRecipientId:detail}}/>}
+  {rows?.filter(row=>row.recipientId===detail&&row.status==='EFFECTIVE'&&row.kind==='ORGANIZATION').map(row=>
+   <ContactManagement key={row.recipientId} csrf={csrf} disabled={busy}
+    scope={{serviceId,recipientId:row.recipientId,name:row.name}}/>)}
  </details>;
 }
 

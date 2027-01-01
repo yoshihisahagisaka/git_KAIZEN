@@ -2,7 +2,9 @@ import {useEffect,useRef,useState} from 'react';
 import {api} from './api.js';
 import type {InitialImportQueuePage,InitialImportQueueItem} from '../../../../packages/application/src/initial-import-contract.js';
 const statuses={PROPOSED:'確認待ち',VERIFIED:'確認済み',COMMITTED:'登録確定',REJECTED:'差し戻し'};
-export function InitialImportQueue({csrf,base,mode,revision}:{csrf:string;base:string;mode:'OWN'|'REVIEW';revision:number}){
+export function InitialImportQueue({csrf,base,mode,revision,onConfirmed}:{
+ csrf:string;base:string;mode:'OWN'|'REVIEW';revision:number;onConfirmed?:()=>void;
+}){
  const [open,setOpen]=useState(false),[page,setPage]=useState<InitialImportQueuePage|null>(null),[cursor,setCursor]=useState<string|null>(null);
  const [refresh,setRefresh]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const [reviewId,setReviewId]=useState<string|null>(null),[summary,setSummary]=useState('');
@@ -26,7 +28,7 @@ export function InitialImportQueue({csrf,base,mode,revision}:{csrf:string;base:s
    const result=await api<{changeId:string;status:string}>('/api/scoped/initial-import/changes/'+item.changeId+'/confirm',csrf,
     {attestation:'REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1',summary:summary.trim()});
    if(result.changeId!==item.changeId||result.status!=='COMMITTED')throw Error('unexpected result');
-   if(live.current){setNotice('登録を確定しました。');setCursor(null);setRefresh(v=>v+1);}
+   if(live.current){setNotice('登録を確定しました。');setCursor(null);setRefresh(v=>v+1);onConfirmed?.();}
   }catch{if(live.current)setError('確定できなかったか、結果を確認できません。同じ確認内容で再送するか一覧を更新してください。');}
   finally{inFlight.current=false;if(live.current)setBusy(false);}
  }
@@ -39,7 +41,7 @@ export function InitialImportQueue({csrf,base,mode,revision}:{csrf:string;base:s
    const result=await api<{changeIds:string[];status:string}>(base+'/confirm-batch',csrf,
     {changeIds:ids,attestation:'REVIEWED_INITIAL_ORGANIZATION_SOURCE_V1',summary:batchSummary.trim()});
    if(result.status!=='COMMITTED'||result.changeIds.length!==ids.length||result.changeIds.some((id,i)=>id!==ids[i]))throw Error('unexpected batch');
-   if(live.current){setNotice(ids.length+' 件を確定しました。');setCursor(null);setRefresh(v=>v+1);}
+   if(live.current){setNotice(ids.length+' 件を確定しました。');setCursor(null);setRefresh(v=>v+1);onConfirmed?.();}
   }catch{if(live.current)setError('一括確定結果を確認できません。競合時は全件取り消されます。一覧を更新して個別確認してください。');}
   finally{inFlight.current=false;if(live.current)setBusy(false);}
  }

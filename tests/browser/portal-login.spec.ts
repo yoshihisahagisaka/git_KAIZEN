@@ -58,6 +58,9 @@ test('internal owner sees compact collapsed invitation management only after aut
  const operator={id:'20000000-0000-4000-8000-000000000001',tenantId:'10000000-0000-4000-8000-000000000001',displayName:'Synthetic Owner',tenantName:'Synthetic Tenant',roles:['ADMIN'],requestPortalOnly:false,readAuthorityMode:'SCOPED'};
  const context={service_id:'30000000-0000-4000-8000-000000000001',contract_profile_id:'40000000-0000-4000-8000-000000000001',
   service_name:'Synthetic service',partner_name:'Synthetic partner'};
+ const company='50000000-0000-4000-8000-000000000001';
+ const externalPerson={identityId:'60000000-0000-4000-8000-000000000001',displayName:'Synthetic external',
+  email:'synthetic@example.invalid',identityState:'ACTIVE'};
  let authorized=true,posts=0;
  await page.setViewportSize({width:1920,height:1000});
  await page.route('**/api/**',r=>{
@@ -72,11 +75,25 @@ test('internal owner sees compact collapsed invitation management only after aut
   ?r.fulfill({json:{ok:true,data:{items:[],contexts:[context]}}})
   :r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
  await page.route('**/api/admin/operational-setup?*',r=>authorized
-  ?r.fulfill({json:{ok:true,data:{approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false}],organizations:[],services:[],invitations:[],contracts:[],recipients:[],grants:[],channels:[],participants:[]}}})
+  ?r.fulfill({json:{ok:true,data:{approverId:operator.id,actors:[{id:operator.id,name:operator.displayName,email:'owner@atlib.jp',status:'ACTIVE',canStop:false}],
+   organizations:[{id:company,name:context.partner_name}],services:[{id:context.service_id,name:context.service_name,organizationId:company,status:'ACTIVE'}],
+   invitations:[],contracts:new URL(r.request().url()).searchParams.has('serviceId')?
+    [{id:context.contract_profile_id,version:1,status:'ACTIVE',effective:true,effectiveFrom:'2026-01-01T00:00:00Z',effectiveTo:null}]:[],
+   recipients:[],grants:[],channels:[],participants:[]}}})
   :r.fulfill({status:403,json:{ok:false,error:{code:'FORBIDDEN'}}}));
+ await page.route('**/api/admin/portal-qualification-people?*',r=>r.fulfill({json:{ok:true,data:{items:[externalPerson],nextCursor:null}}}));
+ await page.route('**/api/admin/portal-qualification-views?*',r=>{
+  const mode=new URL(r.request().url()).searchParams.get('mode');
+  const row={...externalPerson,serviceId:context.service_id,contractProfileId:context.contract_profile_id,
+   serviceName:context.service_name,contractPartnerName:context.partner_name,contractVersion:1,
+   recipientId:null,recipientName:null,assigned:{read:true,create:true,respond:false},
+   effective:{read:true,create:false,respond:false},qualificationState:'EFFECTIVE',effectiveUntil:null};
+  return r.fulfill({json:{ok:true,data:{items:mode==='person'?[{...row,role:'CONTRACT_PARTNER'},
+   {...row,role:'RECIPIENT',recipientName:'Synthetic recipient',qualificationId:'q1'}]:[],nextCursor:null}}});
+ });
  await page.goto(origin+'/');
  await expect(page.getByRole('heading',{name:'問い合わせ・対応状況'})).toBeVisible();
- await expect(page.getByRole('region',{name:'外部利用者の招待・管理'})).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'ポータル利用者・利用資格管理'})).toHaveCount(0);
  await expect(page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})})).not.toBeVisible();
  await page.getByRole('button',{name:'管理メニュー',exact:true}).click();
  const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
@@ -86,7 +103,7 @@ test('internal owner sees compact collapsed invitation management only after aut
  await setup.getByText('社内担当者登録・管理',{exact:true}).click();
  await expect(setup.getByText('（自分・全体管理者）',{exact:false})).toBeVisible();
  await setup.locator('summary').first().click();
- const management=page.getByRole('region',{name:'外部利用者の招待・管理'});
+ const management=page.getByRole('region',{name:'ポータル利用者・利用資格管理'});
  const toggle=management.getByRole('button',{name:'招待・管理を開く'});
  await expect(toggle).toHaveAttribute('aria-expanded','false');
  await expect(management.getByLabel('氏名',{exact:true})).toHaveCount(0);
@@ -99,7 +116,20 @@ test('internal owner sees compact collapsed invitation management only after aut
  await expect(management.getByRole('button',{name:'閉じる'})).toHaveAttribute('aria-expanded','true');
  await expect(management.getByLabel('氏名',{exact:true})).toHaveCount(0);
  await expect(management.getByRole('button',{name:'新規招待',exact:true})).toBeDisabled();
- await management.getByLabel('顧客・契約').selectOption({label:'Synthetic service / Synthetic partner'});
+ await setup.locator('summary').first().click();
+ await setup.getByLabel('契約先企業',{exact:true}).selectOption(company);
+ await setup.getByLabel('管理対象サービス').selectOption(context.service_id);
+ await toggle.click();
+ await expect(management.getByText('該当する利用資格はありません。')).toBeVisible();
+ const view=management.getByRole('region',{name:'利用資格の一覧'});
+ await view.getByRole('button',{name:'利用者別',exact:true}).click();
+ await view.getByLabel('利用者の氏名・メール').fill('Synthetic');
+ await view.getByRole('button',{name:'利用者を検索'}).click();
+ await view.getByRole('button',{name:'Synthetic external（synthetic@example.invalid）'}).click();
+ await expect(view.getByRole('row').filter({hasText:'Synthetic recipient'})).toBeVisible();
+ await expect(view.getByRole('row').filter({hasText:'対象指定なし'})).toBeVisible();
+ await view.getByRole('button',{name:'サービス・契約別',exact:true}).click();
+ await expect(view.getByText('該当する利用資格はありません。')).toBeVisible();
  await management.getByRole('button',{name:'新規招待',exact:true}).click();
  await expect(management.getByLabel('氏名',{exact:true})).toBeVisible();
  await expect(management.getByLabel('招待する立場')).toHaveValue('CONTRACT_PARTNER');
@@ -217,6 +247,7 @@ test('operational setup selects current contract and issues explicitly chosen bu
  await page.getByRole('button',{name:'管理メニュー',exact:true}).click();
  const setup=page.locator('details.policy-admin').filter({has:page.locator('summary',{hasText:'サービス・担当者・業務権限管理'})});
  await setup.locator('summary').first().click();
+ await setup.getByLabel('契約先企業',{exact:true}).selectOption(service.organizationId);
  await setup.getByLabel('管理対象サービス').selectOption(service.id);
  await setup.getByText('サービス対象・業務権限割当て',{exact:true}).click();
  await expect(setup.getByLabel('適用する契約')).toHaveCount(0);
@@ -235,7 +266,7 @@ test('operational setup selects current contract and issues explicitly chosen bu
  await expect(setup.getByRole('checkbox',{name:'顧客情報 承認',exact:true})).not.toBeChecked();
  const form=setup.locator('form').filter({has:page.getByRole('button',{name:'業務権限を発行',exact:true})});
  async function select(){
-  await form.getByLabel('担当者').selectOption(operator.id);
+  await form.getByLabel('担当者',{exact:true}).selectOption(operator.id);
   await form.getByLabel('対象範囲').selectOption('SERVICE');
   await form.getByRole('checkbox',{name:'問い合わせ・対応 参照',exact:true}).check();
   await form.getByRole('checkbox',{name:'問い合わせ・対応 登録',exact:true}).check();

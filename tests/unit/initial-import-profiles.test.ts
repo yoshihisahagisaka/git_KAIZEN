@@ -38,3 +38,16 @@ describe('shared initial import previews with synthetic files',()=>{
   expect(previewPersonImport('x'.repeat(2*1024*1024+1))).toEqual({ok:false,issue:'FILE_SIZE'});
  });
 });
+import {excelPasteToCsv,parseCsv} from '../../packages/application/src/initial-import-csv.js';
+
+describe('Excel paste',()=>{
+ it('preserves quoted values and CRLF when converting to the CSV preview format',()=>{
+  const result=excelPasteToCsv('Name\tPhone\r\n"A ""quoted"", Inc."\t0123\r\n',['Name','Phone']);
+  expect(result.ok&&parseCsv(result.csv)).toEqual([['Name','Phone'],['A "quoted", Inc.','0123']]);
+ });
+ it('rejects wrong headers, malformed rows and multiline cells',()=>{
+  expect(excelPasteToCsv('Other\tPhone\nx\t0123',['Name','Phone'])).toEqual({ok:false,issue:'HEADER'});
+  expect(excelPasteToCsv('Name\tPhone\nx',['Name','Phone'])).toEqual({ok:false,issue:'CSV_SYNTAX'});
+  expect(excelPasteToCsv('Name\tPhone\n"x\ny"\t0123',['Name','Phone'])).toEqual({ok:false,issue:'CSV_SYNTAX'});
+ });
+});

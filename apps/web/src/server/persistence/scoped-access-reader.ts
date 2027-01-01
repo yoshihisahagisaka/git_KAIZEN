@@ -160,8 +160,13 @@ export class PgScopedAccessReader {
  }
  async affiliatedPersonPropose(principal:ContactAddPrincipal,input:AffiliatedPersonInput):Promise<string>{
   return withTenant(this.pool,principal.tenantId,async db=>{
-   const {rows}=await db.query<{id:string}>('select factact.affiliated_person_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) id',
-    [principal.sessionHash,input.requestId,input.serviceId,input.organizationId,input.displayName,input.email,input.lifecycleStatus,input.distinctPersonConfirmed,input.sourceLabel,input.reason]);
+   const args=[principal.sessionHash,input.requestId,input.serviceId];
+   const fields=[input.organizationId,input.displayName,input.email,input.lifecycleStatus,input.distinctPersonConfirmed,input.sourceLabel,input.reason];
+   const {rows}=input.contractProfileId
+    ?await db.query<{id:string}>('select factact.affiliated_person_propose_for_contract_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) id',
+     [...args,input.contractProfileId,...fields])
+    :await db.query<{id:string}>('select factact.affiliated_person_propose_session($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) id',
+     [...args,...fields]);
    return rows[0]!.id;
   });
  }
